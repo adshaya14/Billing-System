@@ -48,7 +48,7 @@ export default function Sidebar({
     { id: 'settings', label: 'Settings', icon: <SettingsIcon size={20} />, show: isAdmin },
   ].filter((item) => item.show);
 
-  const initials = (userProfile?.name || userProfile?.email || 'U').slice(0, 1).toUpperCase();
+  const initials = (userProfile?.name || 'Staff').slice(0, 1).toUpperCase();
 
   return (
     <aside className="sidebar no-print">
@@ -100,7 +100,7 @@ export default function Sidebar({
           <div className="user-avatar">{initials}</div>
           <div style={{ minWidth: 0 }}>
             <div className="user-name" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {userProfile?.name || userProfile?.email}
+              {userProfile?.name || (userProfile?.role === 'admin' ? 'Shop Owner' : 'Billing Counter')}
             </div>
             <div className="user-role">
               {userProfile?.role === 'admin' ? 'Owner / Admin' : 'Cashier'}

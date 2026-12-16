@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
-import { db } from '../firebase';
+import { callBackend, db } from '../firebase';
 import { exportBillsToCsv, exportJsonBackup, exportRowsToCsv } from '../utils/format';
-import { AlertIcon, CheckCircleIcon, DownloadIcon } from '../components/Icons';
+import { AlertIcon, CheckCircleIcon, DownloadIcon, ShieldIcon } from '../components/Icons';
 
 export default function SettingsPage({ settings, products, bills, customers, userProfile }) {
   const [form, setForm] = useState({
@@ -20,6 +20,9 @@ export default function SettingsPage({ settings, products, bills, customers, use
     defaultBeepEnabled: true,
   });
   const [adminPin, setAdminPin] = useState('');
+  const [ownerPassword, setOwnerPassword] = useState('');
+  const [cashierPassword, setCashierPassword] = useState('');
+  const [savingPasswords, setSavingPasswords] = useState(false);
   const [savingShop, setSavingShop] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -91,6 +94,41 @@ export default function SettingsPage({ settings, products, bills, customers, use
       setError(err?.message || 'Could not save shop settings.');
     } finally {
       setSavingShop(false);
+    }
+  }
+
+  async function handleChangePasswords(e) {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+
+    if (!ownerPassword && !cashierPassword) {
+      setError('Enter a new Owner password, a new Billing password, or both.');
+      return;
+    }
+    if (ownerPassword && ownerPassword.length < 6) {
+      setError('Owner password must be at least 6 characters.');
+      return;
+    }
+    if (cashierPassword && cashierPassword.length < 6) {
+      setError('Billing password must be at least 6 characters.');
+      return;
+    }
+
+    setSavingPasswords(true);
+    try {
+      const res = await callBackend('change_pos_passwords', {
+        ownerPassword,
+        cashierPassword,
+      });
+      const updated = (res.data?.updated || []).join(' & ');
+      setNotice(`Updated password for: ${updated}.`);
+      setOwnerPassword('');
+      setCashierPassword('');
+    } catch (err) {
+      setError(err?.message || 'Could not update passwords.');
+    } finally {
+      setSavingPasswords(false);
     }
   }
 
@@ -311,11 +349,60 @@ export default function SettingsPage({ settings, products, bills, customers, use
           </form>
         </div>
 
-        {/* Phase 2: Data Backup */}
-        <div className="card" style={{ alignSelf: 'start' }}>
-          <h2 style={{ margin: '0 0 10px', fontSize: '1.15rem', fontWeight: 700 }}>
-            Data Backup & Export
-          </h2>
+        {/* Change Passwords (Owner only) */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+          <div className="card">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+              <ShieldIcon size={20} />
+              <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 700 }}>
+                Change Passwords
+              </h2>
+            </div>
+            <div className="alert-banner alert-warning" style={{ marginBottom: 14 }}>
+              <span>
+                Change the default passwords before using the system in your shop.
+              </span>
+            </div>
+            <form onSubmit={handleChangePasswords} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div className="field">
+                <label className="field-label" htmlFor="new-owner-pass">
+                  New Owner Password
+                </label>
+                <input
+                  id="new-owner-pass"
+                  type="password"
+                  minLength={6}
+                  className="input"
+                  placeholder="Leave blank to keep current"
+                  value={ownerPassword}
+                  onChange={(e) => setOwnerPassword(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor="new-cashier-pass">
+                  New Billing Password
+                </label>
+                <input
+                  id="new-cashier-pass"
+                  type="password"
+                  minLength={6}
+                  className="input"
+                  placeholder="Leave blank to keep current"
+                  value={cashierPassword}
+                  onChange={(e) => setCashierPassword(e.target.value)}
+                />
+              </div>
+              <button type="submit" className="btn btn-primary" disabled={savingPasswords}>
+                {savingPasswords ? 'Updating...' : 'Update Passwords'}
+              </button>
+            </form>
+          </div>
+
+          {/* Phase 2: Data Backup */}
+          <div className="card">
+            <h2 style={{ margin: '0 0 10px', fontSize: '1.15rem', fontWeight: 700 }}>
+              Data Backup & Export
+            </h2>
           <p style={{ marginTop: 0, color: 'var(--color-text-secondary)' }}>
             Download a safe copy of your products, bills, and customer list anytime.
           </p>
@@ -381,6 +468,7 @@ export default function SettingsPage({ settings, products, bills, customers, use
               <span>Download Full JSON Backup</span>
             </button>
           </div>
+        </div>
         </div>
       </div>
     </div>

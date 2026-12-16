@@ -3,8 +3,10 @@ import { signInWithEmailAndPassword } from 'firebase/auth';
 import { auth } from '../firebase';
 import { AlertIcon, BarcodeIcon } from '../components/Icons';
 
+const OWNER_ACCOUNT = 'owner@stepstyle.local';
+const CASHIER_ACCOUNT = 'cashier@stepstyle.local';
+
 export default function LoginPage({ authError }) {
-  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -12,21 +14,28 @@ export default function LoginPage({ authError }) {
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
-    if (!email.trim() || !password) {
-      setError('Please enter your email and password.');
+    if (!password) {
+      setError('Please enter your password.');
       return;
     }
+
     setLoading(true);
     try {
-      await signInWithEmailAndPassword(auth, email.trim(), password);
+      try {
+        await signInWithEmailAndPassword(auth, OWNER_ACCOUNT, password);
+        return;
+      } catch (ownerErr) {
+        if (ownerErr?.code === 'auth/network-request-failed') {
+          throw ownerErr;
+        }
+      }
+
+      await signInWithEmailAndPassword(auth, CASHIER_ACCOUNT, password);
     } catch (err) {
-      const code = err?.code || '';
-      if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
-        setError('Incorrect email or password. Please check and try again.');
-      } else if (code === 'auth/too-many-requests') {
-        setError('Too many failed attempts. Please wait a minute and try again.');
-      } else {
+      if (err?.code === 'auth/network-request-failed') {
         setError('Could not sign in. Please check your internet connection and try again.');
+      } else {
+        setError('Wrong password. Please try again.');
       }
     } finally {
       setLoading(false);
@@ -68,22 +77,6 @@ export default function LoginPage({ authError }) {
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div className="field">
-            <label className="field-label" htmlFor="login-email">
-              Staff Email
-            </label>
-            <input
-              id="login-email"
-              type="email"
-              className="input"
-              placeholder="cashier@stepstyle.in"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              autoComplete="email"
-              autoFocus
-            />
-          </div>
-
-          <div className="field">
             <label className="field-label" htmlFor="login-password">
               Password
             </label>
@@ -91,10 +84,11 @@ export default function LoginPage({ authError }) {
               id="login-password"
               type="password"
               className="input"
-              placeholder="Enter your password"
+              placeholder="Enter password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="current-password"
+              autoFocus
             />
           </div>
 
@@ -103,17 +97,62 @@ export default function LoginPage({ authError }) {
           </button>
         </form>
 
-        <p
-          style={{
-            marginTop: 18,
-            marginBottom: 0,
-            fontSize: '0.84rem',
-            color: 'var(--color-text-secondary)',
-            textAlign: 'center',
-          }}
-        >
-          Ask your shop owner if you need a cashier login or password reset.
-        </p>
+        {import.meta.env.DEV && (
+          <div
+            style={{
+              marginTop: 18,
+              padding: '14px 16px',
+              borderRadius: 'var(--radius-sm)',
+              background: 'var(--color-warning-soft)',
+              border: '1px solid #F7D47A',
+              color: 'var(--color-warning-text)',
+              fontSize: '0.88rem',
+            }}
+          >
+            <div style={{ fontWeight: 700, marginBottom: 10 }}>
+              Default passwords (testing only)
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                marginBottom: 8,
+              }}
+            >
+              <span>
+                Owner password: <code>StepOwner@123</code>
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline"
+                onClick={() => setPassword('StepOwner@123')}
+              >
+                Click to fill
+              </button>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+              }}
+            >
+              <span>
+                Billing password: <code>StepBill@123</code>
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline"
+                onClick={() => setPassword('StepBill@123')}
+              >
+                Click to fill
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

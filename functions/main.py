@@ -1985,3 +1985,75 @@ def seed_demo_data(req: https_fn.CallableRequest) -> dict[str, Any]:
         "customersAdded": customers_added,
         "returnsAdded": returns_added,
     }
+
+
+@https_fn.on_call(
+    cors=options.CorsOptions(cors_origins="*", cors_methods=["POST", "OPTIONS"])
+)
+def change_pos_passwords(req: https_fn.CallableRequest) -> dict[str, Any]:
+    """Admin-only: update passwords for the hidden Owner and/or Cashier POS accounts."""
+    staff = _verify_staff(req, ("admin",))
+    data = req.data if isinstance(req.data, dict) else {}
+
+    owner_password = str(data.get("ownerPassword", "") or "")
+    cashier_password = str(data.get("cashierPassword", "") or "")
+
+    if not owner_password and not cashier_password:
+        raise https_fn.HttpsError(
+            code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+            message="Enter at least one new password.",
+        )
+
+    targets: list[tuple[str, str, str, str, str]] = []
+    if owner_password:
+        if len(owner_password) < 6:
+            raise https_fn.HttpsError(
+                code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+                message="Owner password must be at least 6 characters.",
+            )
+        targets.append(("Owner", "owner@stepstyle.local", owner_password, "Shop Owner", "admin"))
+
+    if cashier_password:
+        if len(cashier_password) < 6:
+            raise https_fn.HttpsError(
+                code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+                message="Billing password must be at least 6 characters.",
+            )
+        targets.append(("Billing", "cashier@stepstyle.local", cashier_password, "Billing Counter", "cashier"))
+
+    db = _get_db()
+    updated_labels: list[str] = []
+
+    for label, email, new_pwd, display_name, role in targets:
+        try:
+            user_record = auth.get_user_by_email(email)
+            auth.update_user(user_record.uid, password=new_pwd, disabled=False)
+            auth.revoke_refresh_tokens(user_record.uid)
+        except auth.UserNotFoundError:
+            user_record = auth.create_user(
+                email=email,
+                password=new_pwd,
+                display_name=display_name,
+            )
+
+        db.collection("users").document(user_record.uid).set(
+            {
+                "uid": user_record.uid,
+                "name": display_name,
+                "email": email,
+                "role": role,
+                "active": True,
+                "updatedAt": firestore.SERVER_TIMESTAMP,
+            },
+            merge=True,
+        )
+        updated_labels.append(label)
+
+    _write_audit(
+        db,
+        "PASSWORD_CHANGED",
+        staff,
+        {"updatedAccounts": updated_labels},
+    )
+
+    return {"updated": updated_labels}

@@ -27,7 +27,13 @@ from main import DEFAULT_CATEGORIES, DEMO_CUSTOMERS, DEMO_PRODUCTS, IST, _round2
 def get_or_create_user(email: str, password: str, name: str, role: str, db) -> str:
     try:
         user_record = auth.get_user_by_email(email)
-        print(f"Auth user already exists: {email} ({user_record.uid})")
+        auth.update_user(
+            user_record.uid,
+            password=password,
+            display_name=name,
+            disabled=False,
+        )
+        print(f"Updated existing Auth user: {email} ({user_record.uid})")
     except auth.UserNotFoundError:
         user_record = auth.create_user(
             email=email,
@@ -61,13 +67,13 @@ def main() -> None:
 
     db = firestore.client()
 
-    admin_email = os.environ.get("POS_ADMIN_EMAIL", "owner@stepstyle.in")
-    admin_pass = os.environ.get("POS_ADMIN_PASSWORD", "Admin@1234")
-    cashier_email = os.environ.get("POS_CASHIER_EMAIL", "cashier@stepstyle.in")
-    cashier_pass = os.environ.get("POS_CASHIER_PASSWORD", "Cashier@1234")
+    admin_email = os.environ.get("POS_ADMIN_EMAIL", "owner@stepstyle.local")
+    admin_pass = os.environ.get("POS_ADMIN_PASSWORD", "StepOwner@123")
+    cashier_email = os.environ.get("POS_CASHIER_EMAIL", "cashier@stepstyle.local")
+    cashier_pass = os.environ.get("POS_CASHIER_PASSWORD", "StepBill@123")
 
     admin_uid = get_or_create_user(admin_email, admin_pass, "Shop Owner", "admin", db)
-    get_or_create_user(cashier_email, cashier_pass, "Counter Cashier", "cashier", db)
+    get_or_create_user(cashier_email, cashier_pass, "Billing Counter", "cashier", db)
 
     existing_cats = {
         (snap.to_dict() or {}).get("name", "").strip().lower()

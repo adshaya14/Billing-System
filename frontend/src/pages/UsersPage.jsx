@@ -206,7 +206,9 @@ export default function UsersPage({ currentUid }) {
                           {u.name} {isSelf ? '(You)' : ''}
                         </div>
                         <div style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
-                          {u.email}
+                          {String(u.email || '').endsWith('@stepstyle.local')
+                            ? 'Built-in POS account'
+                            : u.email}
                         </div>
                       </td>
                       <td>
