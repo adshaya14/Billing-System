@@ -21,7 +21,31 @@ from datetime import datetime
 import firebase_admin
 from firebase_admin import auth, credentials, firestore
 
-from main import DEFAULT_CATEGORIES, DEMO_CUSTOMERS, DEMO_PRODUCTS, IST, _round2
+
+def _init_firebase() -> None:
+    if firebase_admin._apps:
+        return
+    cred_path = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
+    if not cred_path:
+        for candidate in (
+            os.path.join(os.path.dirname(__file__), "..", "serviceAccountKey.json"),
+            os.path.join(os.path.dirname(__file__), "serviceAccountKey.json"),
+        ):
+            if os.path.exists(candidate):
+                cred_path = os.path.abspath(candidate)
+                break
+
+    if cred_path and os.path.exists(cred_path):
+        cred = credentials.Certificate(cred_path)
+        firebase_admin.initialize_app(cred)
+        print(f"Using service account key: {cred_path}")
+    else:
+        firebase_admin.initialize_app(options={"projectId": "footwear-pos-26"})
+
+
+_init_firebase()
+
+from main import DEFAULT_CATEGORIES, DEMO_CUSTOMERS, DEMO_PRODUCTS, IST, _round2  # noqa: E402
 
 
 def get_or_create_user(email: str, password: str, name: str, role: str, db) -> str:
@@ -58,22 +82,7 @@ def get_or_create_user(email: str, password: str, name: str, role: str, db) -> s
 
 
 def main() -> None:
-    cred_path = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
-    if not cred_path:
-        for candidate in (
-            os.path.join(os.path.dirname(__file__), "..", "serviceAccountKey.json"),
-            os.path.join(os.path.dirname(__file__), "serviceAccountKey.json"),
-        ):
-            if os.path.exists(candidate):
-                cred_path = os.path.abspath(candidate)
-                break
-
-    if cred_path and os.path.exists(cred_path):
-        cred = credentials.Certificate(cred_path)
-        firebase_admin.initialize_app(cred)
-        print(f"Using service account key: {cred_path}")
-    else:
-        firebase_admin.initialize_app(options={"projectId": "footwear-pos-26"})
+    _init_firebase()
 
     db = firestore.client()
 

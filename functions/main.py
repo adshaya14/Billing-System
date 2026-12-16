@@ -15,7 +15,8 @@ from firebase_admin import auth, firestore
 from firebase_functions import https_fn, options
 from google.cloud.firestore_v1 import FieldFilter
 
-firebase_admin.initialize_app()
+if not firebase_admin._apps:
+    firebase_admin.initialize_app()
 
 REGION = os.environ.get("FUNCTIONS_REGION", "asia-south1")
 IST = timezone(timedelta(hours=5, minutes=30))
