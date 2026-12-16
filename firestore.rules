@@ -1,0 +1,277 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Database: Standard (default) - Footwear & Accessories POS Billing System
+    //
+    // Collection: users
+    // Document ID: {userId} (Firebase Auth UID)
+    // Fields:
+    //   - name: string (required, 1..100 chars)
+    //   - email: string (required, valid email, 3..254 chars)
+    //   - role: string (required, 'admin' | 'cashier')
+    //   - uid: string (optional, must equal userId)
+    //   - active: bool (optional)
+    //   - phone: string (optional, 0..30 chars)
+    //   - createdAt: timestamp (optional, immutable once set)
+    //   - updatedAt: timestamp (optional)
+    //
+    // Collection: products
+    // Document ID: {productId}
+    // Fields:
+    //   - name: string (required, 1..200 chars)
+    //   - category: string (required, 0..100 chars)
+    //   - brand: string (required, 0..100 chars)
+    //   - size: string (required, 0..50 chars)
+    //   - color: string (required, 0..50 chars)
+    //   - barcode: string (required, 1..100 chars)
+    //   - costPrice: number (required, >= 0, <= 10000000)
+    //   - sellingPrice: number (required, >= 0, <= 10000000)
+    //   - gstPercent: number (required, >= 0, <= 100)
+    //   - stock: number (required, >= 0, <= 1000000)
+    //   - lowStockLevel: number (required, >= 0, <= 1000000)
+    //   - sku: string (optional, 0..100 chars)
+    //   - description: string (optional, 0..1000 chars)
+    //   - active: bool (optional)
+    //   - createdAt: timestamp (optional, immutable once set)
+    //   - updatedAt: timestamp (optional)
+    //
+    // Collection: categories
+    // Document ID: {categoryId}
+    // Fields:
+    //   - name: string (required, 1..100 chars)
+    //   - description: string (optional, 0..500 chars)
+    //   - createdAt: timestamp (optional, immutable once set)
+    //   - updatedAt: timestamp (optional)
+    //
+    // Collection: settings
+    // Document ID: {settingId} (e.g., 'shop')
+    // Fields:
+    //   - shopName: string (required, 0..150 chars)
+    //   - address: string (required, 0..500 chars)
+    //   - phone: string (required, 0..30 chars)
+    //   - gstNumber: string (required, 0..30 chars)
+    //   - footerMessage: string (required, 0..500 chars)
+    //   - createdAt: timestamp (optional, immutable once set)
+    //   - updatedAt: timestamp (optional)
+    //
+    // Collection: bills
+    // Document ID: {billId}
+    // Read-only for staff; created/updated exclusively by Python Cloud Functions (Admin SDK).
+    //
+    // Collection: counters
+    // Document ID: {counterId}
+    // Read-only for admin; managed exclusively by Cloud Functions (Admin SDK).
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function isStaff() {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'cashier'];
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function validStringLength(data, field, minLen, maxLen) {
+      return data[field] is string &&
+             data[field].size() >= minLen &&
+             data[field].size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             (data[field] is string &&
+              data[field].size() >= minLen &&
+              data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isValidOptionalTimestamp(data, field) {
+      return !(field in data) || data[field] is timestamp;
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+             email.size() >= 3 &&
+             email.size() <= 254 &&
+             email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isNonNegativeNumber(data, field, maxVal) {
+      return data[field] is number &&
+             data[field] >= 0 &&
+             data[field] <= maxVal;
+    }
+
+    function isImmutableIfExisting(field) {
+      return !(field in resource.data) ||
+             (field in request.resource.data &&
+              request.resource.data[field] == resource.data[field]);
+    }
+
+    // ===============================================================
+    // Domain Validators (Applied on BOTH create and update)
+    // ===============================================================
+
+    function isValidUser(data, userId) {
+      return hasRequiredFields(data, ['name', 'email', 'role']) &&
+             hasOnlyAllowedFields(data, [
+               'name', 'email', 'role', 'uid', 'active', 'phone', 'createdAt', 'updatedAt'
+             ]) &&
+             validStringLength(data, 'name', 1, 100) &&
+             isValidEmail(data.email) &&
+             data.role is string &&
+             data.role in ['admin', 'cashier'] &&
+             (!( 'uid' in data ) || (data.uid is string && data.uid == userId)) &&
+             isValidOptionalBool(data, 'active') &&
+             isValidOptionalString(data, 'phone', 0, 30) &&
+             isValidOptionalTimestamp(data, 'createdAt') &&
+             isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidProduct(data) {
+      return hasRequiredFields(data, [
+               'name', 'category', 'brand', 'size', 'color', 'barcode',
+               'costPrice', 'sellingPrice', 'gstPercent', 'stock', 'lowStockLevel'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'name', 'category', 'brand', 'size', 'color', 'barcode',
+               'costPrice', 'sellingPrice', 'gstPercent', 'stock', 'lowStockLevel',
+               'sku', 'description', 'active', 'createdAt', 'updatedAt'
+             ]) &&
+             validStringLength(data, 'name', 1, 200) &&
+             validStringLength(data, 'category', 0, 100) &&
+             validStringLength(data, 'brand', 0, 100) &&
+             validStringLength(data, 'size', 0, 50) &&
+             validStringLength(data, 'color', 0, 50) &&
+             validStringLength(data, 'barcode', 1, 100) &&
+             isNonNegativeNumber(data, 'costPrice', 10000000) &&
+             isNonNegativeNumber(data, 'sellingPrice', 10000000) &&
+             isNonNegativeNumber(data, 'gstPercent', 100) &&
+             isNonNegativeNumber(data, 'stock', 1000000) &&
+             isNonNegativeNumber(data, 'lowStockLevel', 1000000) &&
+             isValidOptionalString(data, 'sku', 0, 100) &&
+             isValidOptionalString(data, 'description', 0, 1000) &&
+             isValidOptionalBool(data, 'active') &&
+             isValidOptionalTimestamp(data, 'createdAt') &&
+             isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidCategory(data) {
+      return hasRequiredFields(data, ['name']) &&
+             hasOnlyAllowedFields(data, ['name', 'description', 'createdAt', 'updatedAt']) &&
+             validStringLength(data, 'name', 1, 100) &&
+             isValidOptionalString(data, 'description', 0, 500) &&
+             isValidOptionalTimestamp(data, 'createdAt') &&
+             isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidSettings(data) {
+      return hasRequiredFields(data, [
+               'shopName', 'address', 'phone', 'gstNumber', 'footerMessage'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'shopName', 'address', 'phone', 'gstNumber', 'footerMessage',
+               'createdAt', 'updatedAt'
+             ]) &&
+             validStringLength(data, 'shopName', 0, 150) &&
+             validStringLength(data, 'address', 0, 500) &&
+             validStringLength(data, 'phone', 0, 30) &&
+             validStringLength(data, 'gstNumber', 0, 30) &&
+             validStringLength(data, 'footerMessage', 0, 500) &&
+             isValidOptionalTimestamp(data, 'createdAt') &&
+             isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Users & Roles: Self-read or Admin-read; Admin-only writes to prevent self-escalation
+    match /users/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow create: if isAdmin() && isValidUser(request.resource.data, userId);
+      allow update: if isAdmin() &&
+                       isValidUser(request.resource.data, userId) &&
+                       isImmutableIfExisting('createdAt') &&
+                       isImmutableIfExisting('uid');
+      allow delete: if isAdmin();
+    }
+
+    // Products Inventory: Staff-read; Admin-only writes with strict schema validation
+    match /products/{productId} {
+      allow read: if isStaff();
+      allow create: if isAdmin() && isValidProduct(request.resource.data);
+      allow update: if isAdmin() &&
+                       isValidProduct(request.resource.data) &&
+                       isImmutableIfExisting('createdAt');
+      allow delete: if isAdmin();
+    }
+
+    // Product Categories: Staff-read; Admin-only writes
+    match /categories/{categoryId} {
+      allow read: if isStaff();
+      allow create: if isAdmin() && isValidCategory(request.resource.data);
+      allow update: if isAdmin() &&
+                       isValidCategory(request.resource.data) &&
+                       isImmutableIfExisting('createdAt');
+      allow delete: if isAdmin();
+    }
+
+    // Shop Settings: Staff-read; Admin-only writes
+    match /settings/{settingId} {
+      allow read: if isStaff();
+      allow create: if isAdmin() && isValidSettings(request.resource.data);
+      allow update: if isAdmin() &&
+                       isValidSettings(request.resource.data) &&
+                       isImmutableIfExisting('createdAt');
+      allow delete: if isAdmin();
+    }
+
+    // Bills / Invoices: Staff-read; client writes forbidden (Cloud Function Admin SDK only)
+    match /bills/{billId} {
+      allow read: if isStaff();
+      allow create, update, delete: if false;
+    }
+
+    // Invoice Counters: Admin-read; client writes forbidden (Cloud Function Admin SDK only)
+    match /counters/{counterId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Default Deny: Reject all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
