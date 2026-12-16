@@ -8,7 +8,9 @@ frontend/.env.*
 !.env.example
 !**/.env.example
 *.json.key
-*serviceAccountKey*.json
+*serviceAccount*.json
+*firebase-adminsdk*.json
+serviceAccountKey.json
 
 # Node / Frontend
 frontend/node_modules/
