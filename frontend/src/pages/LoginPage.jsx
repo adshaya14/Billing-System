@@ -122,12 +122,12 @@ export default function LoginPage({ authError }) {
               }}
             >
               <span>
-                Owner password: <code>StepOwner@123</code>
+                Owner password: <code>111111</code>
               </span>
               <button
                 type="button"
                 className="btn btn-sm btn-outline"
-                onClick={() => setPassword('StepOwner@123')}
+                onClick={() => setPassword('111111')}
               >
                 Click to fill
               </button>
@@ -141,12 +141,12 @@ export default function LoginPage({ authError }) {
               }}
             >
               <span>
-                Billing password: <code>StepBill@123</code>
+                Billing password: <code>222222</code>
               </span>
               <button
                 type="button"
                 className="btn btn-sm btn-outline"
-                onClick={() => setPassword('StepBill@123')}
+                onClick={() => setPassword('222222')}
               >
                 Click to fill
               </button>

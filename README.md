@@ -77,8 +77,8 @@ $env:GOOGLE_APPLICATION_CREDENTIALS="C:\path\to\serviceAccountKey.json"
 python functions/seed_initial.py
 ```
 Default seeded accounts (override via env vars `POS_ADMIN_EMAIL`, `POS_ADMIN_PASSWORD`, `POS_CASHIER_EMAIL`, `POS_CASHIER_PASSWORD`, `POS_ADMIN_PIN`):
-- **Owner / Admin:** `owner@stepstyle.local` / `StepOwner@123` (Default approval PIN: `1234`)
-- **Cashier:** `cashier@stepstyle.local` / `StepBill@123`
+- **Owner / Admin:** `owner@stepstyle.local` / `111111` (Default approval PIN: `1234`)
+- **Cashier:** `cashier@stepstyle.local` / `222222`
 
 ## Deploying to Firebase
 

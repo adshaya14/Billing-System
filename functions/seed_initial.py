@@ -87,9 +87,9 @@ def main() -> None:
     db = firestore.client()
 
     admin_email = os.environ.get("POS_ADMIN_EMAIL", "owner@stepstyle.local")
-    admin_pass = os.environ.get("POS_ADMIN_PASSWORD", "StepOwner@123")
+    admin_pass = os.environ.get("POS_ADMIN_PASSWORD", "111111")
     cashier_email = os.environ.get("POS_CASHIER_EMAIL", "cashier@stepstyle.local")
-    cashier_pass = os.environ.get("POS_CASHIER_PASSWORD", "StepBill@123")
+    cashier_pass = os.environ.get("POS_CASHIER_PASSWORD", "222222")
 
     admin_uid = get_or_create_user(admin_email, admin_pass, "Shop Owner", "admin", db)
     get_or_create_user(cashier_email, cashier_pass, "Billing Counter", "cashier", db)
