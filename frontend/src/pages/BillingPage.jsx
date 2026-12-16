@@ -618,23 +618,28 @@ export default function BillingPage({
   }
 
   return (
-    <div>
+    <div className="billing-page-wrap">
       <div className="page-header">
         <div>
           <h1 className="page-title">Counter Billing</h1>
           <p className="page-subtitle">
-            Scan item barcodes • <strong>F2</strong> scan, <strong>F9</strong> save & print •{' '}
-            {pricesIncludeGst ? 'MRP includes GST' : 'Prices exclude GST'}
+            Scan item barcodes
+            <span className="hide-on-mobile">
+              {' '}
+              • <strong>F2</strong> scan, <strong>F9</strong> save & print
+            </span>{' '}
+            • {pricesIncludeGst ? 'MRP incl. GST' : 'Excl. GST'}
           </p>
         </div>
-        <div className="header-actions">
+        <div className="header-actions billing-actions-row">
           <button
             type="button"
             className="btn btn-outline"
             onClick={() => setHeldModalOpen(true)}
           >
             <PauseIcon size={18} />
-            <span>Held Bills ({heldBills.length})</span>
+            <span className="hide-on-mobile">Held Bills ({heldBills.length})</span>
+            <span className="mobile-only-inline">Held ({heldBills.length})</span>
           </button>
           <button
             type="button"
@@ -657,7 +662,8 @@ export default function BillingPage({
             }}
           >
             <SearchIcon size={18} />
-            <span>Search by name</span>
+            <span className="hide-on-mobile">Search by name</span>
+            <span className="mobile-only-inline">Search</span>
           </button>
         </div>
       </div>
@@ -689,7 +695,7 @@ export default function BillingPage({
           >
             {scanState === 'idle' && <div className="scan-laser" aria-hidden="true" />}
             <div className="scan-row">
-              <span style={{ color: 'var(--color-primary)', display: 'flex' }}>
+              <span className="scan-icon-wrap" style={{ color: 'var(--color-primary)', display: 'flex' }}>
                 <BarcodeIcon size={28} />
               </span>
               <input
@@ -708,7 +714,7 @@ export default function BillingPage({
               />
               <button
                 type="button"
-                className="btn btn-primary btn-lg"
+                className="btn btn-primary btn-lg scan-add-btn"
                 onClick={() => processScanCode(scanInput, true)}
               >
                 Add
@@ -794,123 +800,201 @@ export default function BillingPage({
                 </p>
               </div>
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>Item</th>
-                      <th>Qty</th>
-                      <th>Line Disc</th>
-                      <th>Price</th>
-                      <th>Line Total</th>
-                      <th aria-label="Remove" />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {cart.map((item) => {
-                      const lineGross = item.sellingPrice * item.qty;
-                      const ldv = Math.max(0, Number(item.discountValue || 0));
-                      const lineDisc =
-                        item.discountType === 'percent'
-                          ? round2((lineGross * Math.min(ldv, 100)) / 100)
-                          : round2(Math.min(ldv, lineGross));
-                      const lineNet = round2(lineGross - lineDisc);
-                      return (
-                        <tr
-                          key={item.id}
-                          className={highlightedId === item.id ? 'row-highlight' : ''}
-                        >
-                          <td>
-                            <div style={{ fontWeight: 600 }}>{item.name}</div>
-                            <div style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
+              <>
+                <div className="table-wrap cart-table-desktop">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>Item</th>
+                        <th>Qty</th>
+                        <th>Line Disc</th>
+                        <th>Price</th>
+                        <th>Line Total</th>
+                        <th aria-label="Remove" />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {cart.map((item) => {
+                        const lineGross = item.sellingPrice * item.qty;
+                        const ldv = Math.max(0, Number(item.discountValue || 0));
+                        const lineDisc =
+                          item.discountType === 'percent'
+                            ? round2((lineGross * Math.min(ldv, 100)) / 100)
+                            : round2(Math.min(ldv, lineGross));
+                        const lineNet = round2(lineGross - lineDisc);
+                        return (
+                          <tr
+                            key={item.id}
+                            className={highlightedId === item.id ? 'row-highlight' : ''}
+                          >
+                            <td>
+                              <div style={{ fontWeight: 600 }}>{item.name}</div>
+                              <div style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
+                                {item.size ? `Size: ${item.size} • ` : ''}
+                                GST {item.gstPercent}% • Stock: {item.stock}
+                              </div>
+                            </td>
+                            <td>
+                              <div className="qty-control">
+                                <button
+                                  type="button"
+                                  className="qty-btn"
+                                  onClick={() =>
+                                    item.qty > 1
+                                      ? updateItemQty(item.id, item.qty - 1)
+                                      : removeItem(item.id)
+                                  }
+                                >
+                                  -
+                                </button>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={item.stock}
+                                  className="qty-input"
+                                  value={item.qty}
+                                  onChange={(e) => updateItemQty(item.id, e.target.value)}
+                                />
+                                <button
+                                  type="button"
+                                  className="qty-btn"
+                                  onClick={() => updateItemQty(item.id, item.qty + 1)}
+                                  disabled={item.qty >= item.stock}
+                                >
+                                  +
+                                </button>
+                              </div>
+                            </td>
+                            <td>
+                              <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="any"
+                                  className="qty-input"
+                                  style={{ width: 64 }}
+                                  placeholder="0"
+                                  aria-label={`Line discount for ${item.name}`}
+                                  value={item.discountValue || ''}
+                                  onChange={(e) =>
+                                    updateItemDiscount(item.id, 'discountValue', e.target.value)
+                                  }
+                                />
+                                <select
+                                  className="select"
+                                  style={{ width: 56, minHeight: 36, padding: '4px 6px' }}
+                                  value={item.discountType || 'amount'}
+                                  onChange={(e) =>
+                                    updateItemDiscount(item.id, 'discountType', e.target.value)
+                                  }
+                                  aria-label={`Discount unit for ${item.name}`}
+                                >
+                                  <option value="amount">₹</option>
+                                  <option value="percent">%</option>
+                                </select>
+                              </div>
+                            </td>
+                            <td>{formatINR(item.sellingPrice)}</td>
+                            <td style={{ fontWeight: 700 }}>{formatINR(lineNet)}</td>
+                            <td>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-ghost"
+                                style={{ color: 'var(--color-error)' }}
+                                onClick={() => removeItem(item.id)}
+                              >
+                                <TrashIcon size={18} />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Mobile Cart Cards (below 768px) */}
+                <div className="cart-cards-mobile">
+                  {cart.map((item) => {
+                    const lineGross = item.sellingPrice * item.qty;
+                    const ldv = Math.max(0, Number(item.discountValue || 0));
+                    const lineDisc =
+                      item.discountType === 'percent'
+                        ? round2((lineGross * Math.min(ldv, 100)) / 100)
+                        : round2(Math.min(ldv, lineGross));
+                    const lineNet = round2(lineGross - lineDisc);
+                    return (
+                      <div
+                        key={item.id}
+                        className={`mobile-cart-card ${highlightedId === item.id ? 'row-highlight' : ''}`}
+                      >
+                        <div className="mobile-cart-top">
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontWeight: 600, fontSize: '0.96rem' }}>{item.name}</div>
+                            <div style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)' }}>
                               {item.size ? `Size: ${item.size} • ` : ''}
                               GST {item.gstPercent}% • Stock: {item.stock}
                             </div>
-                          </td>
-                          <td>
-                            <div className="qty-control">
-                              <button
-                                type="button"
-                                className="qty-btn"
-                                onClick={() =>
-                                  item.qty > 1
-                                    ? updateItemQty(item.id, item.qty - 1)
-                                    : removeItem(item.id)
-                                }
-                              >
-                                -
-                              </button>
-                              <input
-                                type="number"
-                                min={1}
-                                max={item.stock}
-                                className="qty-input"
-                                value={item.qty}
-                                onChange={(e) => updateItemQty(item.id, e.target.value)}
-                              />
-                              <button
-                                type="button"
-                                className="qty-btn"
-                                onClick={() => updateItemQty(item.id, item.qty + 1)}
-                                disabled={item.qty >= item.stock}
-                              >
-                                +
-                              </button>
-                            </div>
-                          </td>
-                          <td>
-                            <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
-                              <input
-                                type="number"
-                                min="0"
-                                step="any"
-                                className="qty-input"
-                                style={{ width: 64 }}
-                                placeholder="0"
-                                aria-label={`Line discount for ${item.name}`}
-                                value={item.discountValue || ''}
-                                onChange={(e) =>
-                                  updateItemDiscount(item.id, 'discountValue', e.target.value)
-                                }
-                              />
-                              <select
-                                className="select"
-                                style={{ width: 56, minHeight: 36, padding: '4px 6px' }}
-                                value={item.discountType || 'amount'}
-                                onChange={(e) =>
-                                  updateItemDiscount(item.id, 'discountType', e.target.value)
-                                }
-                                aria-label={`Discount unit for ${item.name}`}
-                              >
-                                <option value="amount">₹</option>
-                                <option value="percent">%</option>
-                              </select>
-                            </div>
-                          </td>
-                          <td>{formatINR(item.sellingPrice)}</td>
-                          <td style={{ fontWeight: 700 }}>{formatINR(lineNet)}</td>
-                          <td>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            style={{ color: 'var(--color-error)', minHeight: 36, padding: '0 6px' }}
+                            aria-label={`Remove ${item.name}`}
+                            onClick={() => removeItem(item.id)}
+                          >
+                            <TrashIcon size={18} />
+                          </button>
+                        </div>
+
+                        <div className="mobile-cart-row">
+                          <div className="qty-control">
                             <button
                               type="button"
-                              className="btn btn-sm btn-ghost"
-                              style={{ color: 'var(--color-error)' }}
-                              onClick={() => removeItem(item.id)}
+                              className="qty-btn"
+                              onClick={() =>
+                                item.qty > 1
+                                  ? updateItemQty(item.id, item.qty - 1)
+                                  : removeItem(item.id)
+                              }
                             >
-                              <TrashIcon size={18} />
+                              -
                             </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                            <input
+                              type="number"
+                              min={1}
+                              max={item.stock}
+                              className="qty-input"
+                              value={item.qty}
+                              onChange={(e) => updateItemQty(item.id, e.target.value)}
+                            />
+                            <button
+                              type="button"
+                              className="qty-btn"
+                              onClick={() => updateItemQty(item.id, item.qty + 1)}
+                              disabled={item.qty >= item.stock}
+                            >
+                              +
+                            </button>
+                          </div>
+                          <div style={{ fontSize: '0.86rem', color: 'var(--color-text-secondary)' }}>
+                            {formatINR(item.sellingPrice)} each
+                          </div>
+                          <div style={{ fontWeight: 800, fontSize: '1.02rem' }}>
+                            {formatINR(lineNet)}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
             )}
           </div>
         </div>
 
         {/* Right side: Customer, Totals, Split/Single Payment, Save & Print */}
-        <div className="card" style={{ position: 'sticky', top: 20 }}>
+        <div className="card billing-summary-card">
           <h2 style={{ margin: '0 0 12px', fontSize: '1.15rem', fontWeight: 700 }}>
             Bill Summary
           </h2>
@@ -1510,6 +1594,23 @@ export default function BillingPage({
           </div>
         </div>
       )}
+
+      {/* Mobile Sticky Bottom Summary Bar (below 768px) */}
+      <div className="mobile-billing-bar">
+        <div className="mobile-billing-total">
+          <span className="mobile-billing-total-label">Total</span>
+          <span className="mobile-billing-total-val">{formatINR(totals.total)}</span>
+        </div>
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={saving || cart.length === 0}
+          onClick={handleSaveAndPrint}
+        >
+          <PrinterIcon size={18} />
+          <span>{saving ? 'Saving...' : 'Save & print bill'}</span>
+        </button>
+      </div>
     </div>
   );
 }

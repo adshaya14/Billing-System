@@ -143,84 +143,150 @@ export default function BillsPage({ bills, settings, isAdmin, onPrintReceipt }) 
             <p style={{ margin: 0 }}>Completed bills from the counter will appear here.</p>
           </div>
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Bill No.</th>
-                  <th>Status</th>
-                  <th>Date & Time</th>
-                  <th>Customer</th>
-                  <th>Payment</th>
-                  <th>Grand Total</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredBills.map((b) => {
-                  const isCancelled = b.status === 'Cancelled';
-                  return (
-                    <tr key={b.id}>
-                      <td>
+          <>
+            <div className="table-wrap desktop-table-only">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Bill No.</th>
+                    <th>Status</th>
+                    <th>Date & Time</th>
+                    <th>Customer</th>
+                    <th>Payment</th>
+                    <th>Grand Total</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredBills.map((b) => {
+                    const isCancelled = b.status === 'Cancelled';
+                    return (
+                      <tr key={b.id}>
+                        <td>
+                          <div style={{ fontWeight: 700 }}>{b.billNumber}</div>
+                          <div style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)' }}>
+                            {b.cashierName || 'Staff'}
+                          </div>
+                        </td>
+                        <td>
+                          {isCancelled ? (
+                            <span className="badge badge-error" title={b.cancelReason || ''}>
+                              <AlertIcon size={14} /> Cancelled
+                            </span>
+                          ) : (
+                            <span className="badge badge-success">Paid</span>
+                          )}
+                        </td>
+                        <td>{formatDateTime(b.createdAt || b.createdAtIso)}</td>
+                        <td>{b.customerName || b.customerMobile || 'Walk-in'}</td>
+                        <td>
+                          <span className="badge badge-info">{b.paymentMode}</span>
+                        </td>
+                        <td style={{ fontWeight: 700 }}>{formatINR(b.total)}</td>
+                        <td>
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline"
+                              onClick={() => setSelectedBill(b)}
+                            >
+                              View
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary"
+                              onClick={() => onPrintReceipt(b)}
+                            >
+                              <PrinterIcon size={15} />
+                              <span>Reprint</span>
+                            </button>
+                            {isAdmin && !isCancelled && (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-outline"
+                                style={{ color: 'var(--color-error)', borderColor: '#F5C2BE' }}
+                                onClick={() => {
+                                  setCancelTarget(b);
+                                  setCancelReason('');
+                                  setError('');
+                                }}
+                              >
+                                Cancel bill
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="mobile-cards-list">
+              {filteredBills.map((b) => {
+                const isCancelled = b.status === 'Cancelled';
+                return (
+                  <div key={b.id} className="mobile-list-card">
+                    <div className="mobile-list-row">
+                      <div>
                         <div style={{ fontWeight: 700 }}>{b.billNumber}</div>
-                        <div style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)' }}>
-                          {b.cashierName || 'Staff'}
+                        <div style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)' }}>
+                          {formatDateTime(b.createdAt || b.createdAtIso)}
                         </div>
-                      </td>
-                      <td>
+                      </div>
+                      <strong style={{ fontSize: '1.08rem' }}>{formatINR(b.total)}</strong>
+                    </div>
+                    <div className="mobile-list-row">
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
                         {isCancelled ? (
-                          <span className="badge badge-error" title={b.cancelReason || ''}>
-                            <AlertIcon size={14} /> Cancelled
+                          <span className="badge badge-error">
+                            <AlertIcon size={13} /> Cancelled
                           </span>
                         ) : (
                           <span className="badge badge-success">Paid</span>
                         )}
-                      </td>
-                      <td>{formatDateTime(b.createdAt || b.createdAtIso)}</td>
-                      <td>{b.customerName || b.customerMobile || 'Walk-in'}</td>
-                      <td>
                         <span className="badge badge-info">{b.paymentMode}</span>
-                      </td>
-                      <td style={{ fontWeight: 700 }}>{formatINR(b.total)}</td>
-                      <td>
-                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
+                          {b.customerName || b.customerMobile || 'Walk-in'}
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline"
+                          onClick={() => setSelectedBill(b)}
+                        >
+                          View
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          onClick={() => onPrintReceipt(b)}
+                        >
+                          <PrinterIcon size={15} /> Reprint
+                        </button>
+                        {isAdmin && !isCancelled && (
                           <button
                             type="button"
                             className="btn btn-sm btn-outline"
-                            onClick={() => setSelectedBill(b)}
+                            style={{ color: 'var(--color-error)', borderColor: '#F5C2BE' }}
+                            onClick={() => {
+                              setCancelTarget(b);
+                              setCancelReason('');
+                              setError('');
+                            }}
                           >
-                            View
+                            Cancel
                           </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-primary"
-                            onClick={() => onPrintReceipt(b)}
-                          >
-                            <PrinterIcon size={15} />
-                            <span>Reprint</span>
-                          </button>
-                          {isAdmin && !isCancelled && (
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-outline"
-                              style={{ color: 'var(--color-error)', borderColor: '#F5C2BE' }}
-                              onClick={() => {
-                                setCancelTarget(b);
-                                setCancelReason('');
-                                setError('');
-                              }}
-                            >
-                              Cancel bill
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
         )}
       </div>
 

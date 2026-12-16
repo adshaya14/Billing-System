@@ -154,7 +154,7 @@ export default function BarcodeLabelsPage({
         </div>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.2fr) minmax(300px, 1fr)', gap: 20, alignItems: 'start' }}>
+      <div className="split-grid-even">
         <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
           <div className="table-wrap">
             <table className="table">

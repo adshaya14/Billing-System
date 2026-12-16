@@ -360,14 +360,7 @@ export default function DashboardPage({
                 </div>
               </div>
 
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'minmax(0, 1.4fr) minmax(260px, 1fr)',
-                  gap: 20,
-                  marginBottom: 20,
-                }}
-              >
+              <div className="dashboard-chart-grid">
                 <div className="card">
                   <h2 style={{ margin: '0 0 16px', fontSize: '1.1rem', fontWeight: 700 }}>
                     Last 14 Days Sales
@@ -442,14 +435,7 @@ export default function DashboardPage({
               </div>
 
               {/* Phase 2: Category & Cashier Reports */}
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
-                  gap: 20,
-                  marginBottom: 20,
-                }}
-              >
+              <div className="dashboard-tables-grid">
                 <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
                   <div style={{ padding: '16px 18px', borderBottom: '1px solid var(--color-border)' }}>
                     <h2 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 700 }}>
@@ -515,13 +501,7 @@ export default function DashboardPage({
                 </div>
               </div>
 
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
-                  gap: 20,
-                }}
-              >
+              <div className="dashboard-tables-grid" style={{ marginBottom: 0 }}>
                 <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
                   <div style={{ padding: '16px 18px', borderBottom: '1px solid var(--color-border)' }}>
                     <h2 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 700 }}>

@@ -57,7 +57,7 @@ export default function CustomersPage({ bills, onPrintReceipt }) {
         />
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.1fr) minmax(300px, 1fr)', gap: 20, alignItems: 'start' }}>
+      <div className="split-grid-even">
         <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
           {filtered.length === 0 ? (
             <div className="empty-state">

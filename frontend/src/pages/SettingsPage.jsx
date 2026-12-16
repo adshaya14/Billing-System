@@ -161,7 +161,7 @@ export default function SettingsPage({ settings, products, bills, customers, use
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 20 }}>
+      <div className="auto-cards-grid">
         <div className="card">
           <h2 style={{ margin: '0 0 14px', fontSize: '1.15rem', fontWeight: 700 }}>
             Invoice & Billing Rules

@@ -142,7 +142,7 @@ export default function ReturnsPage({ bills, settings, onPrintReturn }) {
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.15fr)', gap: 20, alignItems: 'start', marginBottom: 22 }}>
+      <div className="split-grid-even" style={{ marginBottom: 22 }}>
         {/* Step 1: Lookup Original Bill */}
         <div className="card">
           <h2 style={{ margin: '0 0 12px', fontSize: '1.1rem', fontWeight: 700 }}>

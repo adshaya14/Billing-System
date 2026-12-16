@@ -107,7 +107,7 @@ export default function UsersPage({ currentUid }) {
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(300px, 1fr) minmax(0, 1.4fr)', gap: 20, alignItems: 'start' }}>
+      <div className="split-grid-2">
         <div className="card">
           <h2 style={{ margin: '0 0 14px', fontSize: '1.15rem', fontWeight: 700 }}>
             Add Staff Account

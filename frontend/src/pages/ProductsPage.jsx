@@ -479,7 +479,7 @@ export default function ProductsPage({
           />
           <select
             className="select"
-            style={{ width: 'auto', minWidth: 200 }}
+            style={{ flex: '1 1 180px', minWidth: 0 }}
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
             aria-label="Filter by category"
@@ -507,37 +507,111 @@ export default function ProductsPage({
             </button>
           </div>
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Product</th>
-                  <th>Category</th>
-                  <th>Barcode</th>
-                  <th>MRP (Selling)</th>
-                  <th>GST</th>
-                  <th>Stock</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredProducts.map((p) => {
-                  const isLow = Number(p.stock) <= Number(p.lowStockLevel || 5);
-                  return (
-                    <tr key={p.id}>
-                      <td>
-                        <div style={{ fontWeight: 600 }}>{p.name}</div>
+          <>
+            <div className="table-wrap desktop-table-only">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th>Category</th>
+                    <th>Barcode</th>
+                    <th>MRP (Selling)</th>
+                    <th>GST</th>
+                    <th>Stock</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredProducts.map((p) => {
+                    const isLow = Number(p.stock) <= Number(p.lowStockLevel || 5);
+                    return (
+                      <tr key={p.id}>
+                        <td>
+                          <div style={{ fontWeight: 600 }}>{p.name}</div>
+                          <div style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
+                            {[p.brand, p.size && `Size ${p.size}`, p.color]
+                              .filter(Boolean)
+                              .join(' • ')}
+                          </div>
+                        </td>
+                        <td>{p.category}</td>
+                        <td style={{ fontFamily: 'monospace', fontWeight: 600 }}>{p.barcode}</td>
+                        <td style={{ fontWeight: 700 }}>{formatINR(p.sellingPrice)}</td>
+                        <td>{p.gstPercent}%</td>
+                        <td>
+                          {p.stock <= 0 ? (
+                            <span className="badge badge-error">
+                              <AlertIcon size={14} /> Out of stock
+                            </span>
+                          ) : isLow ? (
+                            <span className="badge badge-warning">
+                              <AlertIcon size={14} /> Low ({p.stock})
+                            </span>
+                          ) : (
+                            <span>{p.stock}</span>
+                          )}
+                        </td>
+                        <td>
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline"
+                              onClick={() => openEditModal(p)}
+                            >
+                              <EditIcon size={15} />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline"
+                              title="Reprint barcode sticker"
+                              onClick={() => onReprintSticker?.(p)}
+                            >
+                              <PrinterIcon size={15} />
+                              <span>Sticker</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline"
+                              title="Create size or color variant"
+                              onClick={() => openNewModal(p)}
+                            >
+                              + Variant
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-ghost"
+                              style={{ color: 'var(--color-error)' }}
+                              aria-label={`Delete ${p.name}`}
+                              onClick={() => setDeleteTarget(p)}
+                            >
+                              <TrashIcon size={16} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="mobile-cards-list">
+              {filteredProducts.map((p) => {
+                const isLow = Number(p.stock) <= Number(p.lowStockLevel || 5);
+                return (
+                  <div key={p.id} className="mobile-list-card">
+                    <div className="mobile-list-row">
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 700 }}>{p.name}</div>
                         <div style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
-                          {[p.brand, p.size && `Size ${p.size}`, p.color]
-                            .filter(Boolean)
-                            .join(' • ')}
+                          {p.category} • {p.barcode}
                         </div>
-                      </td>
-                      <td>{p.category}</td>
-                      <td style={{ fontFamily: 'monospace', fontWeight: 600 }}>{p.barcode}</td>
-                      <td style={{ fontWeight: 700 }}>{formatINR(p.sellingPrice)}</td>
-                      <td>{p.gstPercent}%</td>
-                      <td>
+                      </div>
+                      <strong style={{ fontSize: '1.05rem' }}>{formatINR(p.sellingPrice)}</strong>
+                    </div>
+                    <div className="mobile-list-row">
+                      <div>
                         {p.stock <= 0 ? (
                           <span className="badge badge-error">
                             <AlertIcon size={14} /> Out of stock
@@ -547,53 +621,40 @@ export default function ProductsPage({
                             <AlertIcon size={14} /> Low ({p.stock})
                           </span>
                         ) : (
-                          <span>{p.stock}</span>
+                          <span className="badge badge-success">Stock: {p.stock}</span>
                         )}
-                      </td>
-                      <td>
-                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-outline"
-                            onClick={() => openEditModal(p)}
-                          >
-                            <EditIcon size={15} />
-                            <span>Edit</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-outline"
-                            title="Reprint barcode sticker"
-                            onClick={() => onReprintSticker?.(p)}
-                          >
-                            <PrinterIcon size={15} />
-                            <span>Sticker</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-outline"
-                            title="Create size or color variant"
-                            onClick={() => openNewModal(p)}
-                          >
-                            + Variant
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-ghost"
-                            style={{ color: 'var(--color-error)' }}
-                            aria-label={`Delete ${p.name}`}
-                            onClick={() => setDeleteTarget(p)}
-                          >
-                            <TrashIcon size={16} />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline"
+                          onClick={() => openEditModal(p)}
+                        >
+                          <EditIcon size={15} /> Edit
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline"
+                          onClick={() => onReprintSticker?.(p)}
+                        >
+                          <PrinterIcon size={15} /> Sticker
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          style={{ color: 'var(--color-error)' }}
+                          aria-label={`Delete ${p.name}`}
+                          onClick={() => setDeleteTarget(p)}
+                        >
+                          <TrashIcon size={16} />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
         )}
       </div>
 

@@ -257,7 +257,7 @@ export default function StockInPage({ products, onPrintReorderList }) {
           )}
         </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(320px, 1fr) minmax(0, 1.3fr)', gap: 20, alignItems: 'start' }}>
+        <div className="split-grid-2">
           <div className="card">
             <h2 style={{ margin: '0 0 12px', fontSize: '1.1rem', fontWeight: 700 }}>
               {tab === 'adjustment' ? 'Record Stock Adjustment' : 'Record Purchase Stock In'}
