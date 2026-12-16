@@ -1,15 +1,33 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { signInWithEmailAndPassword } from 'firebase/auth';
 import { auth } from '../firebase';
-import { AlertIcon, BarcodeIcon } from '../components/Icons';
+import { AlertIcon, BarcodeIcon, CartIcon, ShieldIcon } from '../components/Icons';
 
 const OWNER_ACCOUNT = 'owner@stepstyle.local';
 const CASHIER_ACCOUNT = 'cashier@stepstyle.local';
+const SHOW_DEMO_LOGINS = import.meta.env.VITE_SHOW_PASSWORD_HINT === 'true';
+
+const DEMO_LOGINS = [
+  {
+    id: 'owner',
+    title: 'Demo Owner',
+    subtitle: 'Full access',
+    password: '111111',
+  },
+  {
+    id: 'cashier',
+    title: 'Demo Cashier',
+    subtitle: 'Billing only',
+    password: '222222',
+  },
+];
 
 export default function LoginPage({ authError }) {
   const [password, setPassword] = useState('');
+  const [selectedDemo, setSelectedDemo] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const signInBtnRef = useRef(null);
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -42,6 +60,15 @@ export default function LoginPage({ authError }) {
     }
   }
 
+  function handleSelectDemo(demo) {
+    setPassword(demo.password);
+    setSelectedDemo(demo.id);
+    setError('');
+    requestAnimationFrame(() => {
+      signInBtnRef.current?.focus();
+    });
+  }
+
   return (
     <div
       style={{
@@ -49,11 +76,11 @@ export default function LoginPage({ authError }) {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: 20,
+        padding: 16,
         background: 'var(--color-bg)',
       }}
     >
-      <div className="card" style={{ width: '100%', maxWidth: 440, padding: 32 }}>
+      <div className="card login-card">
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 22 }}>
           <div className="sidebar-logo" style={{ width: 48, height: 48 }}>
             <BarcodeIcon size={26} />
@@ -86,70 +113,56 @@ export default function LoginPage({ authError }) {
               className="input"
               placeholder="Enter password"
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                setSelectedDemo('');
+              }}
               autoComplete="current-password"
               autoFocus
             />
           </div>
 
-          <button type="submit" className="btn btn-primary btn-lg" disabled={loading}>
+          <button
+            ref={signInBtnRef}
+            type="submit"
+            className="btn btn-primary btn-lg"
+            disabled={loading}
+          >
             {loading ? 'Signing in...' : 'Sign In to Billing'}
           </button>
         </form>
 
-        {import.meta.env.DEV && (
-          <div
-            style={{
-              marginTop: 18,
-              padding: '14px 16px',
-              borderRadius: 'var(--radius-sm)',
-              background: 'var(--color-warning-soft)',
-              border: '1px solid #F7D47A',
-              color: 'var(--color-warning-text)',
-              fontSize: '0.88rem',
-            }}
-          >
-            <div style={{ fontWeight: 700, marginBottom: 10 }}>
-              Default passwords (testing only)
+        {SHOW_DEMO_LOGINS && (
+          <div>
+            <div className="demo-login-divider" />
+            <div className="demo-login-heading">
+              QUICK TEST DEMO LOGINS (AUTO-FILLS PASSWORD)
             </div>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 8,
-                marginBottom: 8,
-              }}
-            >
-              <span>
-                Owner password: <code>111111</code>
-              </span>
-              <button
-                type="button"
-                className="btn btn-sm btn-outline"
-                onClick={() => setPassword('111111')}
-              >
-                Click to fill
-              </button>
-            </div>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 8,
-              }}
-            >
-              <span>
-                Billing password: <code>222222</code>
-              </span>
-              <button
-                type="button"
-                className="btn btn-sm btn-outline"
-                onClick={() => setPassword('222222')}
-              >
-                Click to fill
-              </button>
+            <div className="demo-login-grid">
+              {DEMO_LOGINS.map((demo) => {
+                const isSelected = selectedDemo === demo.id;
+                return (
+                  <button
+                    key={demo.id}
+                    type="button"
+                    className={`demo-login-card ${isSelected ? 'selected' : ''}`}
+                    aria-pressed={isSelected}
+                    onClick={() => handleSelectDemo(demo)}
+                  >
+                    <span className="demo-login-icon">
+                      {demo.id === 'owner' ? (
+                        <ShieldIcon size={18} />
+                      ) : (
+                        <CartIcon size={18} />
+                      )}
+                    </span>
+                    <span style={{ minWidth: 0 }}>
+                      <div className="demo-login-title">{demo.title}</div>
+                      <div className="demo-login-sub">{demo.subtitle}</div>
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}
