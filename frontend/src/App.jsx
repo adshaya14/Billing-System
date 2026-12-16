@@ -9,15 +9,20 @@ import {
   query,
 } from 'firebase/firestore';
 import { auth, db } from './firebase';
+import { formatINR } from './utils/format';
 import Sidebar from './components/Sidebar';
 import Receipt80mm from './components/Receipt80mm';
 import LoginPage from './pages/LoginPage';
 import BillingPage from './pages/BillingPage';
+import ReturnsPage from './pages/ReturnsPage';
 import ProductsPage from './pages/ProductsPage';
-import StockPage from './pages/StockPage';
+import StockInPage from './pages/StockInPage';
 import BarcodeLabelsPage, { StickerCard } from './pages/BarcodeLabelsPage';
 import BillsPage from './pages/BillsPage';
+import CustomersPage from './pages/CustomersPage';
 import DashboardPage from './pages/DashboardPage';
+import UsersPage from './pages/UsersPage';
+import AuditLogPage from './pages/AuditLogPage';
 import SettingsPage from './pages/SettingsPage';
 
 export default function App() {
@@ -27,6 +32,7 @@ export default function App() {
   const [authError, setAuthError] = useState('');
 
   const [activePage, setActivePage] = useState('billing');
+  const [preselectedStickerId, setPreselectedStickerId] = useState(null);
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -35,8 +41,9 @@ export default function App() {
   const [categories, setCategories] = useState([]);
   const [settings, setSettings] = useState(null);
   const [bills, setBills] = useState([]);
+  const [customers, setCustomers] = useState([]);
 
-  // Global print job state: { type: 'receipt', bill } | { type: 'labels', stickers, mode, shopName }
+  // Global print job: receipt | return | labels | day-summary | reorder
   const [printJob, setPrintJob] = useState(null);
 
   useEffect(() => {
@@ -50,7 +57,6 @@ export default function App() {
     };
   }, []);
 
-  // Auth + User Profile listener
   useEffect(() => {
     let unsubProfile = null;
     const unsubAuth = onAuthStateChanged(auth, (user) => {
@@ -77,11 +83,11 @@ export default function App() {
           } else {
             const data = snap.data();
             if (data.active === false) {
-              setAuthError('Your staff account is disabled. Contact the shop owner.');
+              setAuthError('Your staff account is deactivated. Contact the shop owner.');
               setUserProfile(null);
               signOut(auth);
             } else {
-              setUserProfile({ id: snap.id, ...data });
+              setUserProfile({ id: snap.id, uid: user.uid, ...data });
             }
           }
           setAuthReady(true);
@@ -99,12 +105,12 @@ export default function App() {
     };
   }, []);
 
-  // Live Firestore collections once authenticated staff profile is ready
   useEffect(() => {
     if (!userProfile) {
       setProducts([]);
       setCategories([]);
       setBills([]);
+      setCustomers([]);
       return undefined;
     }
 
@@ -127,18 +133,24 @@ export default function App() {
       (snap) => setBills(snap.docs.map((d) => ({ id: d.id, ...d.data() })))
     );
 
+    const unsubCustomers = onSnapshot(
+      query(collection(db, 'customers'), orderBy('totalSpent', 'desc')),
+      (snap) => setCustomers(snap.docs.map((d) => ({ id: d.id, ...d.data() })))
+    );
+
     return () => {
       unsubProducts();
       unsubCategories();
       unsubSettings();
       unsubBills();
+      unsubCustomers();
     };
   }, [userProfile]);
 
-  // Restrict Cashier strictly to Billing and Bills
+  // Cashier sees only: Billing, Returns, Bills
   const isAdmin = userProfile?.role === 'admin';
   useEffect(() => {
-    if (userProfile && !isAdmin && !['billing', 'bills'].includes(activePage)) {
+    if (userProfile && !isAdmin && !['billing', 'returns', 'bills'].includes(activePage)) {
       setActivePage('billing');
     }
   }, [activePage, isAdmin, userProfile]);
@@ -164,18 +176,34 @@ export default function App() {
   }, []);
 
   const handlePrintReceipt = useCallback(
-    (bill) => {
-      triggerPrint({ type: 'receipt', bill });
-    },
+    (bill) => triggerPrint({ type: 'receipt', bill }),
+    [triggerPrint]
+  );
+
+  const handlePrintReturn = useCallback(
+    (returnRecord) => triggerPrint({ type: 'return', returnRecord }),
     [triggerPrint]
   );
 
   const handlePrintLabels = useCallback(
-    (stickers, mode, shopName) => {
-      triggerPrint({ type: 'labels', stickers, mode, shopName });
-    },
+    (stickers, mode, shopName) => triggerPrint({ type: 'labels', stickers, mode, shopName }),
     [triggerPrint]
   );
+
+  const handlePrintDaySummary = useCallback(
+    (summary) => triggerPrint({ type: 'day-summary', summary }),
+    [triggerPrint]
+  );
+
+  const handlePrintReorderList = useCallback(
+    (items) => triggerPrint({ type: 'reorder', items }),
+    [triggerPrint]
+  );
+
+  const handleReprintSticker = useCallback((product) => {
+    setPreselectedStickerId(product.id);
+    setActivePage('labels');
+  }, []);
 
   if (!authReady) {
     return (
@@ -216,19 +244,41 @@ export default function App() {
           {activePage === 'billing' && (
             <BillingPage
               products={products}
+              customers={customers}
               settings={settings}
+              userProfile={userProfile}
               isOnline={isOnline}
               onPrintReceipt={handlePrintReceipt}
             />
           )}
-          {activePage === 'products' && isAdmin && (
-            <ProductsPage products={products} categories={categories} />
+          {activePage === 'returns' && (
+            <ReturnsPage
+              bills={bills}
+              settings={settings}
+              onPrintReturn={handlePrintReturn}
+            />
           )}
-          {activePage === 'stock' && isAdmin && <StockPage products={products} />}
+          {activePage === 'products' && isAdmin && (
+            <ProductsPage
+              products={products}
+              categories={categories}
+              settings={settings}
+              userProfile={userProfile}
+              onReprintSticker={handleReprintSticker}
+            />
+          )}
+          {activePage === 'stock' && isAdmin && (
+            <StockInPage
+              products={products}
+              onPrintReorderList={handlePrintReorderList}
+            />
+          )}
           {activePage === 'labels' && isAdmin && (
             <BarcodeLabelsPage
               products={products}
               settings={settings}
+              preselectedProductId={preselectedStickerId}
+              onClearPreselect={() => setPreselectedStickerId(null)}
               onPrintLabels={handlePrintLabels}
             />
           )}
@@ -236,18 +286,45 @@ export default function App() {
             <BillsPage
               bills={bills}
               settings={settings}
+              isAdmin={isAdmin}
               onPrintReceipt={handlePrintReceipt}
             />
           )}
-          {activePage === 'reports' && isAdmin && <DashboardPage bills={bills} />}
-          {activePage === 'settings' && isAdmin && <SettingsPage settings={settings} />}
+          {activePage === 'customers' && isAdmin && (
+            <CustomersPage bills={bills} onPrintReceipt={handlePrintReceipt} />
+          )}
+          {activePage === 'reports' && isAdmin && (
+            <DashboardPage
+              bills={bills}
+              products={products}
+              customers={customers}
+              onPrintDaySummary={handlePrintDaySummary}
+              onPrintReorderList={handlePrintReorderList}
+            />
+          )}
+          {activePage === 'users' && isAdmin && (
+            <UsersPage currentUid={userProfile.uid} />
+          )}
+          {activePage === 'audit' && isAdmin && <AuditLogPage />}
+          {activePage === 'settings' && isAdmin && (
+            <SettingsPage
+              settings={settings}
+              products={products}
+              bills={bills}
+              customers={customers}
+              userProfile={userProfile}
+            />
+          )}
         </main>
       </div>
 
-      {/* Print-only root for 80mm thermal receipts and 50x25mm barcode stickers */}
+      {/* Print-only root */}
       <div className="print-only-root">
         {printJob?.type === 'receipt' && (
           <Receipt80mm bill={printJob.bill} settings={settings} />
+        )}
+        {printJob?.type === 'return' && (
+          <Receipt80mm returnRecord={printJob.returnRecord} settings={settings} />
         )}
         {printJob?.type === 'labels' && (
           <div className="sticker-grid-preview">
@@ -258,6 +335,84 @@ export default function App() {
                 shopName={printJob.shopName}
               />
             ))}
+          </div>
+        )}
+        {printJob?.type === 'day-summary' && printJob.summary && (
+          <div className="print-report-sheet">
+            <h1 style={{ margin: 0 }}>{settings?.shopName || 'StepStyle POS'} — Day Summary</h1>
+            <p style={{ margin: '4px 0 14px' }}>Closing Date: {printJob.summary.date}</p>
+            <table>
+              <tbody>
+                <tr>
+                  <th>Paid Bills</th>
+                  <td>{printJob.summary.paidBills}</td>
+                </tr>
+                <tr>
+                  <th>Gross Sales</th>
+                  <td>{formatINR(printJob.summary.totalSales)}</td>
+                </tr>
+                <tr>
+                  <th>Discounts Given</th>
+                  <td>{formatINR(printJob.summary.discountsGiven)}</td>
+                </tr>
+                <tr>
+                  <th>CGST / SGST</th>
+                  <td>
+                    {formatINR(printJob.summary.cgst)} + {formatINR(printJob.summary.sgst)}
+                  </td>
+                </tr>
+                <tr>
+                  <th>Cash / UPI / Card</th>
+                  <td>
+                    Cash: {formatINR(printJob.summary.paymentBreakdown?.Cash || 0)} | UPI:{' '}
+                    {formatINR(printJob.summary.paymentBreakdown?.UPI || 0)} | Card:{' '}
+                    {formatINR(printJob.summary.paymentBreakdown?.Card || 0)}
+                  </td>
+                </tr>
+                <tr>
+                  <th>Returns ({printJob.summary.returnsCount})</th>
+                  <td>-{formatINR(printJob.summary.returnsTotal)}</td>
+                </tr>
+                <tr>
+                  <th>Cancelled Bills ({printJob.summary.cancelledBills})</th>
+                  <td>{formatINR(printJob.summary.cancelledTotal)}</td>
+                </tr>
+                <tr>
+                  <th>Net Sales</th>
+                  <td><strong>{formatINR(printJob.summary.netSales)}</strong></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        )}
+        {printJob?.type === 'reorder' && (
+          <div className="print-report-sheet">
+            <h1 style={{ margin: 0 }}>{settings?.shopName || 'StepStyle POS'} — Low-Stock Reorder List</h1>
+            <p style={{ margin: '4px 0 14px' }}>
+              Printed on {new Date().toLocaleDateString('en-IN')}
+            </p>
+            <table>
+              <thead>
+                <tr>
+                  <th>Product</th>
+                  <th>Category</th>
+                  <th>Barcode</th>
+                  <th>Current Stock</th>
+                  <th>Alert Level</th>
+                </tr>
+              </thead>
+              <tbody>
+                {printJob.items.map((item) => (
+                  <tr key={item.id}>
+                    <td>{item.name}</td>
+                    <td>{item.category}</td>
+                    <td>{item.barcode}</td>
+                    <td>{item.stock}</td>
+                    <td>{item.lowStockLevel}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
       </div>

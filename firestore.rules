@@ -15,8 +15,8 @@ service cloud.firestore {
     //   - name: string (required, 1..100 chars)
     //   - email: string (required, valid email, 3..254 chars)
     //   - role: string (required, 'admin' | 'cashier')
-    //   - uid: string (optional, must equal userId)
-    //   - active: bool (optional)
+    //   - uid: string (optional, immutable once set, must equal userId)
+    //   - active: bool (optional; if false, user is blocked from staff/admin access)
     //   - phone: string (optional, 0..30 chars)
     //   - createdAt: timestamp (optional, immutable once set)
     //   - updatedAt: timestamp (optional)
@@ -50,23 +50,85 @@ service cloud.firestore {
     //   - updatedAt: timestamp (optional)
     //
     // Collection: settings
-    // Document ID: {settingId} (e.g., 'shop')
+    // Document ID: 'security' (Admin-only read & write)
+    // Fields:
+    //   - adminApprovalPin: string (required, 0..128 chars)
+    //   - requirePinForDiscount: bool (optional)
+    //   - requirePinForReturn: bool (optional)
+    //   - updatedBy: string (optional, 0..128 chars)
+    //   - createdAt: timestamp (optional, immutable once set)
+    //   - updatedAt: timestamp (optional)
+    //
+    // Document ID: {settingId} (e.g., 'shop'; Staff read, Admin write)
     // Fields:
     //   - shopName: string (required, 0..150 chars)
     //   - address: string (required, 0..500 chars)
     //   - phone: string (required, 0..30 chars)
     //   - gstNumber: string (required, 0..30 chars)
     //   - footerMessage: string (required, 0..500 chars)
+    //   - pricesIncludeGst: bool (optional)
+    //   - maxCashierDiscountPercent: number (optional, 0..100)
+    //   - billPrefix: string (optional, 1..15 chars)
+    //   - logoUrl: string (optional, 0..1000 chars, non-javascript URI)
+    //   - paperWidth: string (optional, '58mm' | '80mm')
+    //   - defaultGstPercent: number (optional, 0..100)
+    //   - defaultBeepEnabled: bool (optional)
     //   - createdAt: timestamp (optional, immutable once set)
     //   - updatedAt: timestamp (optional)
     //
     // Collection: bills
     // Document ID: {billId}
-    // Read-only for staff; created/updated exclusively by Python Cloud Functions (Admin SDK).
+    // Staff-read; created/updated/deleted exclusively by Python Cloud Functions (Admin SDK).
     //
     // Collection: counters
     // Document ID: {counterId}
-    // Read-only for admin; managed exclusively by Cloud Functions (Admin SDK).
+    // Admin-read; managed exclusively by Cloud Functions (Admin SDK).
+    //
+    // Collection: customers
+    // Document ID: {customerId}
+    // Staff-read; created/updated by Python Cloud Functions (Admin SDK) or Admin.
+    // Fields:
+    //   - name: string (required, 0..120 chars)
+    //   - mobile: string (required, 5..20 chars)
+    //   - totalSpent: number (required, >= 0, <= 1000000000)
+    //   - billCount: number (optional, >= 0, <= 1000000)
+    //   - createdAt: timestamp (optional, immutable once set)
+    //   - updatedAt: timestamp (optional)
+    //
+    // Collection: heldBills
+    // Document ID: {heldId}
+    // Staff-scoped read/write/delete (Admin all; Cashier own bills via cashierId).
+    // Fields:
+    //   - cashierId: string (required, immutable, must equal request.auth.uid on create)
+    //   - cashierName: string (optional, 0..100 chars)
+    //   - items: list (required, 0..200 map items)
+    //   - customerName: string (optional, 0..120 chars)
+    //   - customerMobile: string (optional, 0..20 chars)
+    //   - discountType: string (optional, 'amount' | 'percent' | 'flat' | '')
+    //   - discountValue: number (optional, >= 0, <= 10000000)
+    //   - note: string (optional, 0..500 chars)
+    //   - createdAt: timestamp (optional, immutable once set)
+    //   - updatedAt: timestamp (optional)
+    //
+    // Collection: returns
+    // Document ID: {returnId}
+    // Staff-read; written exclusively by Python process_return Cloud Function (Admin SDK).
+    //
+    // Collection: stockEntries
+    // Document ID: {entryId}
+    // Staff-read; written exclusively by Python record_stock_in Cloud Function (Admin SDK).
+    //
+    // Collection: auditLogs
+    // Document ID: {logId}
+    // Admin-read; append-only Admin create (or Cloud Functions via Admin SDK).
+    // Fields:
+    //   - action: string (required, 1..100 chars)
+    //   - userId: string (required, must equal request.auth.uid)
+    //   - details: map (<= 50 keys) | string (<= 2000 chars) (required)
+    //   - userName: string (optional, 0..100 chars)
+    //   - targetType: string (optional, 0..60 chars)
+    //   - targetId: string (optional, 0..128 chars)
+    //   - createdAt: timestamp (required)
     //
     // ===============================================================
 
@@ -78,15 +140,21 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isActiveUser(data) {
+      return !('active' in data) || data.active == true;
+    }
+
     function isAdmin() {
       return isSignedIn() &&
              exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             isActiveUser(get(/databases/$(database)/documents/users/$(request.auth.uid)).data) &&
              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
     }
 
     function isStaff() {
       return isSignedIn() &&
              exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             isActiveUser(get(/databases/$(database)/documents/users/$(request.auth.uid)).data) &&
              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'cashier'];
     }
 
@@ -132,6 +200,13 @@ service cloud.firestore {
              data[field] <= maxVal;
     }
 
+    function isValidOptionalNumber(data, field, minVal, maxVal) {
+      return !(field in data) ||
+             (data[field] is number &&
+              data[field] >= minVal &&
+              data[field] <= maxVal);
+    }
+
     function isImmutableIfExisting(field) {
       return !(field in resource.data) ||
              (field in request.resource.data &&
@@ -151,7 +226,7 @@ service cloud.firestore {
              isValidEmail(data.email) &&
              data.role is string &&
              data.role in ['admin', 'cashier'] &&
-             (!( 'uid' in data ) || (data.uid is string && data.uid == userId)) &&
+             (!('uid' in data) || (data.uid is string && data.uid == userId)) &&
              isValidOptionalBool(data, 'active') &&
              isValidOptionalString(data, 'phone', 0, 30) &&
              isValidOptionalTimestamp(data, 'createdAt') &&
@@ -195,12 +270,28 @@ service cloud.firestore {
              isValidOptionalTimestamp(data, 'updatedAt');
     }
 
+    function isValidSecuritySettings(data) {
+      return hasRequiredFields(data, ['adminApprovalPin']) &&
+             hasOnlyAllowedFields(data, [
+               'adminApprovalPin', 'requirePinForDiscount', 'requirePinForReturn',
+               'updatedBy', 'createdAt', 'updatedAt'
+             ]) &&
+             validStringLength(data, 'adminApprovalPin', 0, 128) &&
+             isValidOptionalBool(data, 'requirePinForDiscount') &&
+             isValidOptionalBool(data, 'requirePinForReturn') &&
+             isValidOptionalString(data, 'updatedBy', 0, 128) &&
+             isValidOptionalTimestamp(data, 'createdAt') &&
+             isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
     function isValidSettings(data) {
       return hasRequiredFields(data, [
                'shopName', 'address', 'phone', 'gstNumber', 'footerMessage'
              ]) &&
              hasOnlyAllowedFields(data, [
                'shopName', 'address', 'phone', 'gstNumber', 'footerMessage',
+               'pricesIncludeGst', 'maxCashierDiscountPercent', 'billPrefix',
+               'logoUrl', 'paperWidth', 'defaultGstPercent', 'defaultBeepEnabled',
                'createdAt', 'updatedAt'
              ]) &&
              validStringLength(data, 'shopName', 0, 150) &&
@@ -208,8 +299,65 @@ service cloud.firestore {
              validStringLength(data, 'phone', 0, 30) &&
              validStringLength(data, 'gstNumber', 0, 30) &&
              validStringLength(data, 'footerMessage', 0, 500) &&
+             isValidOptionalBool(data, 'pricesIncludeGst') &&
+             isValidOptionalNumber(data, 'maxCashierDiscountPercent', 0, 100) &&
+             isValidOptionalString(data, 'billPrefix', 1, 15) &&
+             isValidOptionalString(data, 'logoUrl', 0, 1000) &&
+             (!('logoUrl' in data) || !data.logoUrl.matches('^[jJ][aA][vV][aA][sS][cC][rR][iI][pP][tT]:.*')) &&
+             (!('paperWidth' in data) || (data.paperWidth is string && data.paperWidth in ['58mm', '80mm'])) &&
+             isValidOptionalNumber(data, 'defaultGstPercent', 0, 100) &&
+             isValidOptionalBool(data, 'defaultBeepEnabled') &&
              isValidOptionalTimestamp(data, 'createdAt') &&
              isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidCustomer(data) {
+      return hasRequiredFields(data, ['name', 'mobile', 'totalSpent']) &&
+             hasOnlyAllowedFields(data, [
+               'name', 'mobile', 'totalSpent', 'billCount', 'createdAt', 'updatedAt'
+             ]) &&
+             validStringLength(data, 'name', 0, 120) &&
+             validStringLength(data, 'mobile', 5, 20) &&
+             isNonNegativeNumber(data, 'totalSpent', 1000000000) &&
+             isValidOptionalNumber(data, 'billCount', 0, 1000000) &&
+             isValidOptionalTimestamp(data, 'createdAt') &&
+             isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidHeldBill(data) {
+      return hasRequiredFields(data, ['cashierId', 'items']) &&
+             hasOnlyAllowedFields(data, [
+               'cashierId', 'cashierName', 'items', 'customerName', 'customerMobile',
+               'discountType', 'discountValue', 'note', 'createdAt', 'updatedAt'
+             ]) &&
+             validStringLength(data, 'cashierId', 1, 128) &&
+             isValidOptionalString(data, 'cashierName', 0, 100) &&
+             data.items is list &&
+             data.items.size() <= 200 &&
+             (data.items.size() == 0 || data.items[0] is map) &&
+             isValidOptionalString(data, 'customerName', 0, 120) &&
+             isValidOptionalString(data, 'customerMobile', 0, 20) &&
+             (!('discountType' in data) || (data.discountType is string && data.discountType in ['amount', 'percent', 'flat', ''])) &&
+             isValidOptionalNumber(data, 'discountValue', 0, 10000000) &&
+             isValidOptionalString(data, 'note', 0, 500) &&
+             isValidOptionalTimestamp(data, 'createdAt') &&
+             isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidAuditLog(data) {
+      return hasRequiredFields(data, ['action', 'userId', 'details', 'createdAt']) &&
+             hasOnlyAllowedFields(data, [
+               'action', 'userId', 'details', 'userName', 'targetType', 'targetId', 'createdAt'
+             ]) &&
+             validStringLength(data, 'action', 1, 100) &&
+             validStringLength(data, 'userId', 1, 128) &&
+             data.userId == request.auth.uid &&
+             ((data.details is string && data.details.size() <= 2000) ||
+              (data.details is map && data.details.size() <= 50)) &&
+             isValidOptionalString(data, 'userName', 0, 100) &&
+             isValidOptionalString(data, 'targetType', 0, 60) &&
+             isValidOptionalString(data, 'targetId', 0, 128) &&
+             data.createdAt is timestamp;
     }
 
     // ===============================================================
@@ -247,12 +395,17 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // Shop Settings: Staff-read; Admin-only writes
+    // Settings: 'security' (adminApprovalPin) is Admin-only; other docs are Staff-read, Admin-write
     match /settings/{settingId} {
-      allow read: if isStaff();
-      allow create: if isAdmin() && isValidSettings(request.resource.data);
+      allow read: if settingId == 'security' ? isAdmin() : isStaff();
+      allow create: if isAdmin() &&
+                       (settingId == 'security'
+                         ? isValidSecuritySettings(request.resource.data)
+                         : isValidSettings(request.resource.data));
       allow update: if isAdmin() &&
-                       isValidSettings(request.resource.data) &&
+                       (settingId == 'security'
+                         ? isValidSecuritySettings(request.resource.data)
+                         : isValidSettings(request.resource.data)) &&
                        isImmutableIfExisting('createdAt');
       allow delete: if isAdmin();
     }
@@ -267,6 +420,49 @@ service cloud.firestore {
     match /counters/{counterId} {
       allow read: if isAdmin();
       allow write: if false;
+    }
+
+    // Customers: Staff-read; Admin or Cloud Function (create_bill Admin SDK) writes
+    match /customers/{customerId} {
+      allow read: if isStaff();
+      allow create: if isAdmin() && isValidCustomer(request.resource.data);
+      allow update: if isAdmin() &&
+                       isValidCustomer(request.resource.data) &&
+                       isImmutableIfExisting('createdAt');
+      allow delete: if isAdmin();
+    }
+
+    // Held Bills: Staff-scoped (Admin all; Cashier own held bills only)
+    match /heldBills/{heldId} {
+      allow read: if isStaff() && (isAdmin() || resource.data.cashierId == request.auth.uid);
+      allow create: if isStaff() &&
+                       request.resource.data.cashierId == request.auth.uid &&
+                       isValidHeldBill(request.resource.data);
+      allow update: if isStaff() &&
+                       (isAdmin() || resource.data.cashierId == request.auth.uid) &&
+                       isValidHeldBill(request.resource.data) &&
+                       request.resource.data.cashierId == resource.data.cashierId &&
+                       isImmutableIfExisting('createdAt');
+      allow delete: if isStaff() && (isAdmin() || resource.data.cashierId == request.auth.uid);
+    }
+
+    // Returns: Staff-read; client writes forbidden (Python process_return Cloud Function only)
+    match /returns/{returnId} {
+      allow read: if isStaff();
+      allow create, update, delete: if false;
+    }
+
+    // Stock Entries: Staff-read; client writes forbidden (Python record_stock_in Cloud Function only)
+    match /stockEntries/{entryId} {
+      allow read: if isStaff();
+      allow create, update, delete: if false;
+    }
+
+    // Audit Logs: Admin-read, append-only Admin create (or Cloud Functions via Admin SDK)
+    match /auditLogs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && isValidAuditLog(request.resource.data);
+      allow update, delete: if false;
     }
 
     // Default Deny: Reject all other paths

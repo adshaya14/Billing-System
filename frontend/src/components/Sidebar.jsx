@@ -4,11 +4,15 @@ import {
   BoxIcon,
   CartIcon,
   ChartIcon,
+  ClipboardIcon,
   LayersIcon,
   LogoutIcon,
   ReceiptIcon,
+  RotateCcwIcon,
   SettingsIcon,
+  ShieldIcon,
   TagIcon,
+  UsersIcon,
   WifiOffIcon,
 } from './Icons';
 
@@ -23,19 +27,24 @@ export default function Sidebar({
 }) {
   const isAdmin = userProfile?.role === 'admin';
 
+  // Exact navigation order from spec; Cashier sees only Billing, Returns, Bills
   const navItems = [
     { id: 'billing', label: 'Billing', icon: <CartIcon size={20} />, show: true },
+    { id: 'returns', label: 'Returns', icon: <RotateCcwIcon size={20} />, show: true },
     { id: 'products', label: 'Products', icon: <BoxIcon size={20} />, show: isAdmin },
     {
       id: 'stock',
-      label: 'Stock',
+      label: 'Stock In',
       icon: <LayersIcon size={20} />,
       badge: lowStockCount > 0 ? lowStockCount : null,
       show: isAdmin,
     },
     { id: 'labels', label: 'Barcode Labels', icon: <BarcodeIcon size={20} />, show: isAdmin },
     { id: 'bills', label: 'Bills', icon: <ReceiptIcon size={20} />, show: true },
+    { id: 'customers', label: 'Customers', icon: <UsersIcon size={20} />, show: isAdmin },
     { id: 'reports', label: 'Reports', icon: <ChartIcon size={20} />, show: isAdmin },
+    { id: 'users', label: 'Users', icon: <ShieldIcon size={20} />, show: isAdmin },
+    { id: 'audit', label: 'Audit Log', icon: <ClipboardIcon size={20} />, show: isAdmin },
     { id: 'settings', label: 'Settings', icon: <SettingsIcon size={20} />, show: isAdmin },
   ].filter((item) => item.show);
 

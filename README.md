@@ -1,6 +1,6 @@
 # StepStyle POS — Barcode-Scanning Billing System for Footwear & Accessories
 
-A fast, staff-friendly Point of Sale (POS) web application built for a retail footwear and accessories store. Staff scan product barcodes at the counter, bills and stock update atomically on the server, and 80mm thermal receipts and 50mm × 25mm barcode stickers print directly from the browser.
+A fast, staff-friendly Point of Sale (POS) web application built for a retail footwear and accessories store. Staff scan product barcodes at the counter, bills and stock update atomically on the server, and 58mm/80mm thermal receipts and 50mm × 25mm barcode stickers print directly from the browser.
 
 ## Tech Stack
 
@@ -17,32 +17,33 @@ A fast, staff-friendly Point of Sale (POS) web application built for a retail fo
 ├── frontend/                  # React + Vite POS app
 │   ├── src/
 │   │   ├── components/        # Sidebar, Icons, BarcodeSvg, Receipt80mm, ConfirmModal
-│   │   ├── pages/             # Login, Billing, Products, Stock, BarcodeLabels, Bills, Dashboard, Settings
+│   │   ├── pages/             # Login, Billing, Returns, Products, StockIn, BarcodeLabels, Bills, Customers, Dashboard, Users, AuditLog, Settings
 │   │   ├── styles/tokens.css  # Design tokens, responsive POS layout, @media print rules
-│   │   ├── utils/             # Web Audio scan beeps, INR/GST/CSV formatters
-│   │   └── firebase.js        # Firebase SDK + offline persistence initialization
+│   │   ├── utils/             # Web Audio scan beeps, INR/GST/CGST/SGST/CSV/JSON helpers
+│   │   └── firebase.js        # Firebase SDK, offline persistence, Admin override verifier
 │   ├── .env.example
 │   └── package.json
 ├── functions/                 # Python 2nd Gen Cloud Functions
-│   ├── main.py                # create_bill, generate_barcode, sales_report, create_staff_user, seed_demo_data
-│   ├── seed_initial.py        # CLI seeder for initial Admin/Cashier accounts + 15 demo products
+│   ├── main.py                # create_bill, cancel_bill, process_return, record_stock_in, day_summary, sales_report, create_user, deactivate_user, generate_barcode, bulk_import_products, seed_demo_data
+│   ├── seed_initial.py        # CLI seeder for Admin/Cashier accounts, 15 products, 4 customers, sample return
 │   └── requirements.txt
 ├── firebase.json              # Hosting, Firestore, Auth, Functions configuration
-├── firestore.rules            # Role-based security rules (Admin vs Cashier)
+├── firestore.rules            # Active-staff & role-based security rules
 ├── firestore.indexes.json     # Composite Firestore indexes
 └── .firebaserc
 ```
 
 ## Features & Roles
 
-- **Owner / Admin:** Full access to Counter Billing, Products (with size/color variants & auto-generated Code128 barcodes), Stock alerts & adjustments, 50mm × 25mm Barcode Sticker printing, Past Bills, Sales Reports & CSV export, Shop Settings, and Staff Account creation.
-- **Cashier:** Counter Billing screen and Past Bills (view & reprint receipts) only.
-- **Counter Scan UX:**
-  - Always-focused scan input with animated red laser indicator when idle.
-  - Green flash + soft Web Audio beep + 1-second cart row highlight on scan.
-  - Red flash + lower error beep + **Search by name** button if a barcode is missing or damaged.
-  - Keyboard shortcuts: `Enter` to add, `F2` to focus scan box, `F9` to save & print bill.
-  - Cart saved in `localStorage` with visible **Offline** badge if internet drops.
+- **Owner / Admin:** Full access to Billing, Returns, Products (with CSV import, size/color variants, scan-to-find, sticker reprint shortcut), Stock In & Adjustments (with low-stock reorder list print), Barcode Labels, Bills (including Cancel Bill with mandatory reason), Customers (history), Reports & Day Summary (with category/cashier splits, best/slowest sellers, CSV & JSON backup), Users (create & deactivate in Auth + Firestore), Audit Log, and Settings.
+- **Cashier:** Billing, Returns, and Bills only.
+- **Billing & GST Invoice Features:**
+  - **Proper GST Invoice:** Configurable `Prices include GST` (MRP-inclusive default), `TAX INVOICE` heading when GSTIN is set, CGST + SGST split with GST rate-slab table on printed receipts, and sequential server-generated `INV-000001` invoice numbers.
+  - **Discount Control:** Line-level and whole-bill discounts (`₹` or `%`). Cashiers exceeding the configured `Max Cashier Discount %` (default `10%`) must enter an Owner PIN or Admin password.
+  - **Split Payments:** Pay using single or multiple payment parts (e.g. `Cash` + `UPI`).
+  - **Hold & Resume Bills:** Park a cart to Firestore (`heldBills`) without touching stock, and resume later.
+  - **Optional Customer Details:** Mobile number auto-fills existing customer name and updates purchase history (`customers` collection).
+  - **Scanner Reliability:** Fast-keystroke scanner velocity detection ignores accidental slow typing on Enter, plus 300ms duplicate-scan debounce and Web Audio feedback.
 
 ## Setup & Local Development
 
@@ -65,37 +66,29 @@ Open `http://localhost:5173`.
 ```bash
 cd functions
 python -m venv venv
-# Windows PowerShell:
 .\venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
 
-### 4. Seed Initial Users & 15 Demo Products
-After creating a Firebase project and downloading a Service Account key from **Project Settings → Service accounts**:
+### 4. Seed Initial Users, Products, Customers & Sample Return
+Download a Service Account key from **Firebase Console → Project Settings → Service accounts**, then run:
 ```powershell
 $env:GOOGLE_APPLICATION_CREDENTIALS="C:\path\to\serviceAccountKey.json"
 python functions/seed_initial.py
 ```
-Default seeded accounts (override via `POS_ADMIN_EMAIL`, `POS_ADMIN_PASSWORD`, `POS_CASHIER_EMAIL`, `POS_CASHIER_PASSWORD`):
-- **Owner / Admin:** `owner@stepstyle.in` / `Admin@1234`
+Default seeded accounts (override via env vars `POS_ADMIN_EMAIL`, `POS_ADMIN_PASSWORD`, `POS_CASHIER_EMAIL`, `POS_CASHIER_PASSWORD`, `POS_ADMIN_PIN`):
+- **Owner / Admin:** `owner@stepstyle.in` / `Admin@1234` (Default approval PIN: `1234`)
 - **Cashier:** `cashier@stepstyle.in` / `Cashier@1234`
-
-Once signed in as Owner/Admin, you can also click **Load 15 Demo Products** on the Products page anytime to seed the 9 default categories, shop settings, and 15 demo products.
 
 ## Deploying to Firebase
 
-1. Log in and select your project:
-   ```bash
-   npx -y firebase-tools@latest login
-   npx -y firebase-tools@latest use footwear-pos-26
-   ```
-2. Build the frontend:
+1. Build the frontend:
    ```bash
    cd frontend
    npm run build
    cd ..
    ```
-3. Deploy Firestore rules/indexes, Auth config, Hosting, and Python Cloud Functions *(note: 2nd-gen Python Cloud Functions require the Firebase Blaze pay-as-you-go plan)*:
+2. Deploy Firestore rules, indexes, Auth config, Hosting, and Python Cloud Functions *(2nd-gen Python Cloud Functions require the Firebase Blaze pay-as-you-go plan)*:
    ```bash
    npx -y firebase-tools@latest deploy
    ```
@@ -104,17 +97,13 @@ Once signed in as Owner/Admin, you can also click **Load 15 Demo Products** on t
 
 ### USB Barcode Scanner (1D / 2D)
 1. Plug the USB barcode scanner into your billing PC or tablet (via USB-OTG adapter).
-2. No drivers are required — USB scanners work like a keyboard.
-3. Make sure the scanner is in **USB HID Keyboard mode** with **Enter (CR/LF) suffix enabled** (this is the factory default on almost all scanners; if not, scan the "Add Enter Suffix" setup barcode in the scanner's paper manual).
-4. Open **Counter Billing**, click anywhere or press **F2**, and scan a product sticker. The item appears in the cart automatically.
+2. Ensure the scanner is in **USB HID Keyboard mode** with **Enter (CR/LF) suffix enabled** (factory default on almost all scanners).
+3. Open **Counter Billing**, press **F2** if needed, and scan any product sticker.
 
 ### Printing Barcode Stickers (50mm × 25mm)
-1. Open **Barcode Labels** from the left menu.
-2. Enter the number of stickers needed next to each product.
-3. Choose **Thermal Label (50×25mm)** if using a dedicated thermal label printer (such as TSC, Zebra, or TVS LP46), or **A4 Sticker Sheet** if using pre-cut A4 label paper on an inkjet/laser printer.
-4. Click **Print Stickers**, choose your printer, set **Margins: None**, and enable **Actual size / 100% scale**.
+1. Open **Barcode Labels** (or click **Sticker** next to any item on **Products**).
+2. Choose **Thermal Label (50×25mm)** or **A4 Sticker Sheet**, set **Margins: None** and **100% scale**, and print.
 
-### Printing 80mm Thermal Receipts
-1. Connect your 80mm thermal receipt printer (e.g., Epson TM-T82, TVS RP3200, Rugtek) via USB and install its Windows/macOS printer driver.
-2. When clicking **Save and print bill (F9)**, the browser print dialog opens automatically.
-3. Select the 80mm receipt printer, set **Paper size: 80mm**, **Margins: None**, and **Headers and footers: Off** (you can save this as the default print preset).
+### Printing 58mm / 80mm Thermal Receipts
+1. Select your printer paper width (`80mm` or `58mm`) under **Settings → Thermal Paper Width**.
+2. Connect your thermal receipt printer via USB, set **Margins: None** and **Headers and footers: Off** in the browser print dialog.

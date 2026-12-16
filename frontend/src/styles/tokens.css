@@ -874,7 +874,7 @@ button {
   line-height: 1.1;
 }
 
-/* 80mm Thermal Receipt */
+/* 80mm / 58mm Thermal Receipt */
 .receipt-80mm {
   width: 80mm;
   margin: 0 auto;
@@ -885,6 +885,12 @@ button {
   font-size: 12px;
   line-height: 1.35;
   border: 1px solid var(--color-border);
+}
+
+.receipt-80mm.receipt-58mm {
+  width: 58mm;
+  padding: 6px 6px;
+  font-size: 10.5px;
 }
 
 .receipt-center {
@@ -899,7 +905,7 @@ button {
 .receipt-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .receipt-table th,
@@ -910,6 +916,51 @@ button {
 
 .receipt-right {
   text-align: right;
+}
+
+/* Tabs */
+.tab-bar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+
+.tab-btn {
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-weight: 600;
+}
+
+.tab-btn.active {
+  background: var(--color-primary);
+  color: #ffffff;
+  border-color: var(--color-primary);
+}
+
+/* Print sheet (Day Summary & Reorder List) */
+.print-report-sheet {
+  padding: 12mm;
+  color: #000000;
+  background: #ffffff;
+  font-family: var(--font-sans);
+}
+
+.print-report-sheet table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 12px;
+}
+
+.print-report-sheet th,
+.print-report-sheet td {
+  border: 1px solid #cccccc;
+  padding: 8px 10px;
+  text-align: left;
 }
 
 /* Reduced Motion */
@@ -943,6 +994,9 @@ button {
     width: 76mm;
     margin: 0;
     padding: 0;
+  }
+  .receipt-80mm.receipt-58mm {
+    width: 54mm;
   }
   .sticker-card {
     border: 0.2mm solid #dddddd;

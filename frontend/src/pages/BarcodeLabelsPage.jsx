@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import BarcodeSvg from '../components/BarcodeSvg';
 import { BarcodeIcon, PrinterIcon } from '../components/Icons';
 
@@ -23,10 +23,26 @@ export function StickerCard({ product, shopName }) {
   );
 }
 
-export default function BarcodeLabelsPage({ products, settings, onPrintLabels }) {
+export default function BarcodeLabelsPage({
+  products,
+  settings,
+  preselectedProductId,
+  onClearPreselect,
+  onPrintLabels,
+}) {
   const [search, setSearch] = useState('');
   const [counts, setCounts] = useState({});
   const [printMode, setPrintMode] = useState('a4-sheet'); // 'a4-sheet' | 'thermal-label'
+
+  useEffect(() => {
+    if (preselectedProductId) {
+      setCounts((prev) => ({
+        ...prev,
+        [preselectedProductId]: Math.max(1, prev[preselectedProductId] || 4),
+      }));
+      onClearPreselect?.();
+    }
+  }, [onClearPreselect, preselectedProductId]);
 
   const shopName = settings?.shopName || 'StepStyle';
 

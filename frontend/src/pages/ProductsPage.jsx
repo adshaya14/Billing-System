@@ -17,31 +17,39 @@ import {
   CheckCircleIcon,
   EditIcon,
   PlusIcon,
+  PrinterIcon,
   SearchIcon,
   TagIcon,
   TrashIcon,
 } from '../components/Icons';
 
-const EMPTY_FORM = {
-  name: '',
-  category: 'Shoes',
-  brand: '',
-  size: '',
-  color: '',
-  barcode: '',
-  costPrice: '',
-  sellingPrice: '',
-  gstPercent: '12',
-  stock: '10',
-  lowStockLevel: '5',
-};
-
-export default function ProductsPage({ products, categories }) {
+export default function ProductsPage({
+  products,
+  categories,
+  settings,
+  userProfile,
+  onReprintSticker,
+}) {
+  const defaultGst = String(settings?.defaultGstPercent ?? 12);
   const [search, setSearch] = useState('');
+  const [scanFind, setScanFind] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
-  const [form, setForm] = useState(EMPTY_FORM);
+  const [editingOriginal, setEditingOriginal] = useState(null);
+  const [form, setForm] = useState({
+    name: '',
+    category: 'Shoes',
+    brand: '',
+    size: '',
+    color: '',
+    barcode: '',
+    costPrice: '',
+    sellingPrice: '',
+    gstPercent: defaultGst,
+    stock: '10',
+    lowStockLevel: '5',
+  });
   const [saving, setSaving] = useState(false);
   const [generatingCode, setGeneratingCode] = useState(false);
   const [error, setError] = useState('');
@@ -52,6 +60,12 @@ export default function ProductsPage({ products, categories }) {
   const [catModalOpen, setCatModalOpen] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState('');
   const [seeding, setSeeding] = useState(false);
+
+  // CSV Import (Phase 2)
+  const [importOpen, setImportOpen] = useState(false);
+  const [importRows, setImportRows] = useState([]);
+  const [importErrors, setImportErrors] = useState([]);
+  const [importing, setImporting] = useState(false);
 
   const categoryNames = useMemo(
     () => categories.map((c) => c.name).filter(Boolean),
@@ -72,6 +86,23 @@ export default function ProductsPage({ products, categories }) {
     });
   }, [categoryFilter, products, search]);
 
+  function handleScanToFind(e) {
+    e.preventDefault();
+    const code = scanFind.trim();
+    if (!code) return;
+    setSearch(code);
+    setCategoryFilter('All');
+    const exact = products.find(
+      (p) => String(p.barcode || '').trim().toLowerCase() === code.toLowerCase()
+    );
+    if (exact) {
+      setNotice(`Found "${exact.name}" (Stock: ${exact.stock}, MRP: ${formatINR(exact.sellingPrice)})`);
+    } else {
+      setError(`No product found with barcode "${code}".`);
+    }
+    setScanFind('');
+  }
+
   async function handleGenerateBarcode() {
     setGeneratingCode(true);
     setError('');
@@ -79,9 +110,7 @@ export default function ProductsPage({ products, categories }) {
       const res = await callBackend('generate_barcode');
       setForm((prev) => ({ ...prev, barcode: res.data.barcode }));
     } catch {
-      // Fallback client-side unique numeric barcode if offline
-      const fallback = '890' + String(Date.now()).slice(-10);
-      setForm((prev) => ({ ...prev, barcode: fallback }));
+      setForm((prev) => ({ ...prev, barcode: '890' + String(Date.now()).slice(-10) }));
     } finally {
       setGeneratingCode(false);
     }
@@ -90,9 +119,9 @@ export default function ProductsPage({ products, categories }) {
   async function openNewModal(prefill = null) {
     setError('');
     setEditingId(null);
+    setEditingOriginal(null);
     const base = prefill
       ? {
-          ...EMPTY_FORM,
           name: prefill.name,
           category: prefill.category || categoryNames[0] || 'Shoes',
           brand: prefill.brand || '',
@@ -101,27 +130,32 @@ export default function ProductsPage({ products, categories }) {
           barcode: '',
           costPrice: String(prefill.costPrice ?? ''),
           sellingPrice: String(prefill.sellingPrice ?? ''),
-          gstPercent: String(prefill.gstPercent ?? '12'),
+          gstPercent: String(prefill.gstPercent ?? defaultGst),
           stock: '10',
           lowStockLevel: String(prefill.lowStockLevel ?? '5'),
         }
       : {
-          ...EMPTY_FORM,
+          name: '',
           category: categoryNames[0] || 'Shoes',
+          brand: '',
+          size: '',
+          color: '',
+          barcode: '',
+          costPrice: '',
+          sellingPrice: '',
+          gstPercent: defaultGst,
+          stock: '10',
+          lowStockLevel: '5',
         };
     setForm(base);
     setModalOpen(true);
 
-    // Auto-generate barcode right away for new products/variants
     setGeneratingCode(true);
     try {
       const res = await callBackend('generate_barcode');
       setForm((prev) => ({ ...prev, barcode: res.data.barcode }));
     } catch {
-      setForm((prev) => ({
-        ...prev,
-        barcode: '890' + String(Date.now()).slice(-10),
-      }));
+      setForm((prev) => ({ ...prev, barcode: '890' + String(Date.now()).slice(-10) }));
     } finally {
       setGeneratingCode(false);
     }
@@ -130,6 +164,7 @@ export default function ProductsPage({ products, categories }) {
   function openEditModal(product) {
     setError('');
     setEditingId(product.id);
+    setEditingOriginal(product);
     setForm({
       name: product.name || '',
       category: product.category || categoryNames[0] || 'Shoes',
@@ -139,7 +174,7 @@ export default function ProductsPage({ products, categories }) {
       barcode: product.barcode || '',
       costPrice: String(product.costPrice ?? ''),
       sellingPrice: String(product.sellingPrice ?? ''),
-      gstPercent: String(product.gstPercent ?? '12'),
+      gstPercent: String(product.gstPercent ?? defaultGst),
       stock: String(product.stock ?? '0'),
       lowStockLevel: String(product.lowStockLevel ?? '5'),
     });
@@ -175,9 +210,7 @@ export default function ProductsPage({ products, categories }) {
       updatedAt: serverTimestamp(),
     };
 
-    const duplicate = products.find(
-      (p) => p.barcode === payload.barcode && p.id !== editingId
-    );
+    const duplicate = products.find((p) => p.barcode === payload.barcode && p.id !== editingId);
     if (duplicate) {
       setError(`Barcode ${payload.barcode} is already used by "${duplicate.name}".`);
       return;
@@ -187,6 +220,27 @@ export default function ProductsPage({ products, categories }) {
     try {
       if (editingId) {
         await updateDoc(doc(db, 'products', editingId), payload);
+        if (
+          editingOriginal &&
+          (Number(editingOriginal.sellingPrice) !== payload.sellingPrice ||
+            Number(editingOriginal.costPrice) !== payload.costPrice)
+        ) {
+          await addDoc(collection(db, 'auditLogs'), {
+            action: 'PRODUCT_PRICE_CHANGED',
+            userId: userProfile.uid,
+            userName: userProfile.name || userProfile.email,
+            targetType: 'product',
+            targetId: editingId,
+            details: {
+              productName: payload.name,
+              oldSellingPrice: Number(editingOriginal.sellingPrice || 0),
+              newSellingPrice: payload.sellingPrice,
+              oldCostPrice: Number(editingOriginal.costPrice || 0),
+              newCostPrice: payload.costPrice,
+            },
+            createdAt: serverTimestamp(),
+          });
+        }
         setNotice(`Updated "${payload.name}".`);
       } else {
         await addDoc(collection(db, 'products'), {
@@ -240,12 +294,97 @@ export default function ProductsPage({ products, categories }) {
     try {
       const res = await callBackend('seed_demo_data');
       setNotice(
-        `Demo catalog loaded: ${res.data.productsAdded} products and ${res.data.categoriesAdded} categories added.`
+        `Demo data loaded: ${res.data.productsAdded} products, ${res.data.customersAdded || 0} customers, ${res.data.returnsAdded || 0} sample return.`
       );
     } catch (err) {
       setError(err?.message || 'Could not load demo products.');
     } finally {
       setSeeding(false);
+    }
+  }
+
+  function handleCsvFile(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result || '');
+      const lines = text
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (lines.length < 2) {
+        setImportErrors(['CSV needs a header row and at least one product row.']);
+        setImportRows([]);
+        return;
+      }
+      const headers = lines[0].split(',').map((h) => h.trim().toLowerCase());
+      const rows = [];
+      const errs = [];
+
+      for (let i = 1; i < lines.length; i += 1) {
+        const cols = lines[i].split(',').map((c) => c.trim().replace(/^"|"$/g, ''));
+        const rowObj = {};
+        headers.forEach((h, idx) => {
+          rowObj[h] = cols[idx] ?? '';
+        });
+
+        const name = rowObj.name || '';
+        const category = rowObj.category || 'Shoes';
+        const price = Number(rowObj.price ?? rowObj.sellingprice ?? NaN);
+        const gst = Number(rowObj.gst ?? rowObj.gstpercent ?? 12);
+        const stock = Number(rowObj.stock ?? 0);
+
+        if (!name) {
+          errs.push(`Row ${i + 1}: Missing product name.`);
+          continue;
+        }
+        if (Number.isNaN(price) || price < 0) {
+          errs.push(`Row ${i + 1} (${name}): Invalid price.`);
+          continue;
+        }
+        if (Number.isNaN(gst) || gst < 0 || gst > 100) {
+          errs.push(`Row ${i + 1} (${name}): Invalid GST %.`);
+          continue;
+        }
+        if (Number.isNaN(stock) || stock < 0) {
+          errs.push(`Row ${i + 1} (${name}): Invalid stock.`);
+          continue;
+        }
+
+        rows.push({
+          name,
+          category,
+          brand: rowObj.brand || '',
+          size: rowObj.size || '',
+          color: rowObj.color || '',
+          barcode: rowObj.barcode || '',
+          costPrice: Number(rowObj.costprice || 0) || 0,
+          sellingPrice: price,
+          gstPercent: gst,
+          stock: Math.floor(stock),
+          lowStockLevel: Number(rowObj.lowstocklevel || 5) || 5,
+        });
+      }
+      setImportRows(rows);
+      setImportErrors(errs);
+    };
+    reader.readAsText(file);
+  }
+
+  async function handleConfirmCsvImport() {
+    if (importRows.length === 0) return;
+    setImporting(true);
+    try {
+      const res = await callBackend('bulk_import_products', { products: importRows });
+      setNotice(`Imported ${res.data.importedCount} products with unique barcodes.`);
+      setImportOpen(false);
+      setImportRows([]);
+      setImportErrors([]);
+    } catch (err) {
+      setImportErrors([err?.message || 'Import failed.']);
+    } finally {
+      setImporting(false);
     }
   }
 
@@ -262,6 +401,17 @@ export default function ProductsPage({ products, categories }) {
           <button type="button" className="btn btn-outline" onClick={() => setCatModalOpen(true)}>
             <TagIcon size={18} />
             <span>Categories ({categoryNames.length})</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => {
+              setImportRows([]);
+              setImportErrors([]);
+              setImportOpen(true);
+            }}
+          >
+            <span>Import CSV</span>
           </button>
           {products.length < 5 && (
             <button
@@ -302,19 +452,34 @@ export default function ProductsPage({ products, categories }) {
       )}
 
       <div className="card" style={{ marginBottom: 18 }}>
-        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-          <div style={{ flex: '1 1 260px', position: 'relative' }}>
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+          <form onSubmit={handleScanToFind} style={{ display: 'flex', gap: 8, flex: '1 1 240px' }}>
+            <span style={{ display: 'flex', alignItems: 'center', color: 'var(--color-primary)' }}>
+              <BarcodeIcon size={20} />
+            </span>
             <input
               type="text"
               className="input"
-              placeholder="Search by product name, brand, or barcode..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Scan barcode to find product..."
+              value={scanFind}
+              onChange={(e) => setScanFind(e.target.value)}
             />
-          </div>
+            <button type="submit" className="btn btn-outline">
+              Find
+            </button>
+          </form>
+
+          <input
+            type="text"
+            className="input"
+            style={{ flex: '1 1 220px' }}
+            placeholder="Search by product name or brand..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
           <select
             className="select"
-            style={{ width: 'auto', minWidth: 210 }}
+            style={{ width: 'auto', minWidth: 200 }}
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
             aria-label="Filter by category"
@@ -386,7 +551,7 @@ export default function ProductsPage({ products, categories }) {
                         )}
                       </td>
                       <td>
-                        <div style={{ display: 'flex', gap: 6 }}>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                           <button
                             type="button"
                             className="btn btn-sm btn-outline"
@@ -394,6 +559,15 @@ export default function ProductsPage({ products, categories }) {
                           >
                             <EditIcon size={15} />
                             <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline"
+                            title="Reprint barcode sticker"
+                            onClick={() => onReprintSticker?.(p)}
+                          >
+                            <PrinterIcon size={15} />
+                            <span>Sticker</span>
                           </button>
                           <button
                             type="button"
@@ -487,7 +661,6 @@ export default function ProductsPage({ products, categories }) {
                   <input
                     id="prod-brand"
                     className="input"
-                    placeholder="e.g. Nike, Bata, StridePro"
                     value={form.brand}
                     onChange={(e) => setForm({ ...form, brand: e.target.value })}
                   />
@@ -500,7 +673,6 @@ export default function ProductsPage({ products, categories }) {
                   <input
                     id="prod-size"
                     className="input"
-                    placeholder="e.g. 8, 9, 10, Free, 100ml"
                     value={form.size}
                     onChange={(e) => setForm({ ...form, size: e.target.value })}
                   />
@@ -513,7 +685,6 @@ export default function ProductsPage({ products, categories }) {
                   <input
                     id="prod-color"
                     className="input"
-                    placeholder="e.g. Black, Tan, White"
                     value={form.color}
                     onChange={(e) => setForm({ ...form, color: e.target.value })}
                   />
@@ -542,9 +713,6 @@ export default function ProductsPage({ products, categories }) {
                       <span>{generatingCode ? 'Generating...' : 'Auto-generate'}</span>
                     </button>
                   </div>
-                  <span className="field-helper">
-                    Every size/color variant should have its own unique barcode.
-                  </span>
                   {form.barcode && (
                     <div style={{ marginTop: 8, padding: 8, background: 'var(--color-bg)', borderRadius: 8, display: 'inline-block' }}>
                       <BarcodeSvg value={form.barcode} height={36} displayValue />
@@ -627,9 +795,6 @@ export default function ProductsPage({ products, categories }) {
                     value={form.lowStockLevel}
                     onChange={(e) => setForm({ ...form, lowStockLevel: e.target.value })}
                   />
-                  <span className="field-helper">
-                    Show an amber warning when stock reaches this number or lower.
-                  </span>
                 </div>
               </div>
 
@@ -642,6 +807,79 @@ export default function ProductsPage({ products, categories }) {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* CSV Import Modal */}
+      {importOpen && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Import products from CSV">
+          <div className="modal-card" style={{ maxWidth: 680 }}>
+            <div className="modal-header">
+              <h2 className="modal-title">Import Products from CSV</h2>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline"
+                onClick={() => setImportOpen(false)}
+              >
+                Close
+              </button>
+            </div>
+            <p style={{ marginTop: 0, color: 'var(--color-text-secondary)', fontSize: '0.92rem' }}>
+              Upload a CSV with columns: <code>name, category, price, gst, stock</code> (optional:{' '}
+              <code>brand, size, color, barcode, costPrice</code>). Missing barcodes are auto-generated.
+            </p>
+            <input type="file" accept=".csv,text/csv" onChange={handleCsvFile} />
+
+            {importErrors.length > 0 && (
+              <div className="alert-banner alert-error" style={{ marginTop: 12, flexDirection: 'column', alignItems: 'flex-start' }}>
+                <strong>Validation Issues:</strong>
+                {importErrors.map((err, i) => (
+                  <div key={i}>{err}</div>
+                ))}
+              </div>
+            )}
+
+            {importRows.length > 0 && (
+              <div style={{ marginTop: 14, maxHeight: 280, overflowY: 'auto' }}>
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Category</th>
+                      <th>Price</th>
+                      <th>GST</th>
+                      <th>Stock</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {importRows.map((r, idx) => (
+                      <tr key={idx}>
+                        <td>{r.name}</td>
+                        <td>{r.category}</td>
+                        <td>{formatINR(r.sellingPrice)}</td>
+                        <td>{r.gstPercent}%</td>
+                        <td>{r.stock}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="modal-actions">
+              <button type="button" className="btn btn-outline" onClick={() => setImportOpen(false)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={importing || importRows.length === 0}
+                onClick={handleConfirmCsvImport}
+              >
+                {importing ? 'Importing...' : `Import ${importRows.length} Products`}
+              </button>
+            </div>
           </div>
         </div>
       )}

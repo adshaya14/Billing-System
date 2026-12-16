@@ -1,7 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { callBackend } from '../firebase';
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  where,
+} from 'firebase/firestore';
+import { callBackend, db, getAdminOverrideToken } from '../firebase';
 import { playErrorBeep, playSuccessBeep } from '../utils/audio';
-import { computeCartTotals, formatINR } from '../utils/format';
+import { computeCartTotals, formatDateTime, formatINR, round2 } from '../utils/format';
 import ConfirmModal from '../components/ConfirmModal';
 import Receipt80mm from '../components/Receipt80mm';
 import {
@@ -9,9 +20,12 @@ import {
   BarcodeIcon,
   CartIcon,
   CheckCircleIcon,
+  PauseIcon,
+  PlusIcon,
   PrinterIcon,
   RupeeIcon,
   SearchIcon,
+  ShieldIcon,
   TrashIcon,
   VolumeIcon,
 } from '../components/Icons';
@@ -19,7 +33,14 @@ import {
 const CART_STORAGE_KEY = 'stepstyle_pos_cart_v1';
 const BEEP_STORAGE_KEY = 'stepstyle_pos_beep_v1';
 
-export default function BillingPage({ products, settings, isOnline, onPrintReceipt }) {
+export default function BillingPage({
+  products,
+  customers,
+  settings,
+  userProfile,
+  isOnline,
+  onPrintReceipt,
+}) {
   const [cart, setCart] = useState(() => {
     try {
       const saved = localStorage.getItem(CART_STORAGE_KEY);
@@ -29,27 +50,51 @@ export default function BillingPage({ products, settings, isOnline, onPrintRecei
     }
   });
   const [scanInput, setScanInput] = useState('');
-  const [scanState, setScanState] = useState('idle'); // 'idle' | 'success' | 'error'
+  const [scanState, setScanState] = useState('idle');
   const [scanMessage, setScanMessage] = useState('');
   const [highlightedId, setHighlightedId] = useState(null);
 
   const [beepEnabled, setBeepEnabled] = useState(() => {
     try {
       const val = localStorage.getItem(BEEP_STORAGE_KEY);
-      return val === null ? true : val === 'true';
+      if (val !== null) return val === 'true';
     } catch {
-      return true;
+      // ignore
     }
+    return settings?.defaultBeepEnabled !== false;
   });
 
   const [discountType, setDiscountType] = useState('amount');
   const [discountValue, setDiscountValue] = useState('');
+
+  // Optional customer info
+  const [customerMobile, setCustomerMobile] = useState('');
+  const [customerName, setCustomerName] = useState('');
+
+  // Split payments state
+  const [splitMode, setSplitMode] = useState(false);
   const [paymentMode, setPaymentMode] = useState('Cash');
   const [amountReceived, setAmountReceived] = useState('');
+  const [paymentParts, setPaymentParts] = useState([
+    { mode: 'Cash', amount: '' },
+    { mode: 'UPI', amount: '' },
+  ]);
 
+  // Held bills
+  const [heldBills, setHeldBills] = useState([]);
+  const [heldModalOpen, setHeldModalOpen] = useState(false);
+
+  // Modals
   const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
+  const [approvalModalOpen, setApprovalModalOpen] = useState(false);
+  const [approvalMethod, setApprovalMethod] = useState('pin'); // 'pin' | 'password'
+  const [approvalPin, setApprovalPin] = useState('');
+  const [approvalEmail, setApprovalEmail] = useState('');
+  const [approvalPassword, setApprovalPassword] = useState('');
+  const [approvalError, setApprovalError] = useState('');
+
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [savedBill, setSavedBill] = useState(null);
@@ -57,19 +102,49 @@ export default function BillingPage({ products, settings, isOnline, onPrintRecei
   const scanRef = useRef(null);
   const feedbackTimerRef = useRef(null);
   const highlightTimerRef = useRef(null);
+  const keyTimesRef = useRef([]);
+  const pastedRef = useRef(false);
+  const lastScanRef = useRef({ code: '', time: 0 });
+
+  const pricesIncludeGst = settings?.pricesIncludeGst !== false;
+  const maxCashierDiscount = Number(settings?.maxCashierDiscountPercent ?? 10);
+  const isAdmin = userProfile?.role === 'admin';
+
+  // Listen to held bills for this cashier (or all for admin)
+  useEffect(() => {
+    if (!userProfile?.uid) return undefined;
+    const q = isAdmin
+      ? query(collection(db, 'heldBills'), orderBy('createdAt', 'desc'))
+      : query(
+          collection(db, 'heldBills'),
+          where('cashierId', '==', userProfile.uid),
+          orderBy('createdAt', 'desc')
+        );
+    return onSnapshot(q, (snap) => {
+      setHeldBills(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+    });
+  }, [isAdmin, userProfile?.uid]);
 
   const focusScanBox = useCallback(() => {
-    if (searchModalOpen || cancelConfirmOpen || savedBill) return;
+    if (
+      searchModalOpen ||
+      cancelConfirmOpen ||
+      savedBill ||
+      heldModalOpen ||
+      approvalModalOpen
+    ) {
+      return;
+    }
     requestAnimationFrame(() => {
       scanRef.current?.focus();
     });
-  }, [searchModalOpen, cancelConfirmOpen, savedBill]);
+  }, [approvalModalOpen, cancelConfirmOpen, heldModalOpen, savedBill, searchModalOpen]);
 
   useEffect(() => {
     try {
       localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
     } catch {
-      // Ignore storage quota issues
+      // ignore
     }
   }, [cart]);
 
@@ -77,13 +152,24 @@ export default function BillingPage({ products, settings, isOnline, onPrintRecei
     try {
       localStorage.setItem(BEEP_STORAGE_KEY, String(beepEnabled));
     } catch {
-      // Ignore storage issues
+      // ignore
     }
   }, [beepEnabled]);
 
   useEffect(() => {
     focusScanBox();
   }, [focusScanBox]);
+
+  // Auto-fill customer name when existing mobile number is typed
+  useEffect(() => {
+    const clean = customerMobile.replace(/\D+/g, '');
+    if (clean.length >= 10 && Array.isArray(customers)) {
+      const matched = customers.find((c) => c.mobile === clean || c.id === clean);
+      if (matched?.name && !customerName) {
+        setCustomerName(matched.name);
+      }
+    }
+  }, [customerMobile, customerName, customers]);
 
   const showScanFeedback = useCallback((state, message) => {
     if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
@@ -119,10 +205,7 @@ export default function BillingPage({ products, settings, isOnline, onPrintRecei
         if (existing) {
           if (existing.qty + 1 > available) {
             playErrorBeep(beepEnabled);
-            showScanFeedback(
-              'error',
-              `Only ${available} in stock for ${product.name}.`
-            );
+            showScanFeedback('error', `Only ${available} in stock for ${product.name}.`);
             return prev;
           }
           playSuccessBeep(beepEnabled);
@@ -130,7 +213,12 @@ export default function BillingPage({ products, settings, isOnline, onPrintRecei
           flashRow(product.id);
           return prev.map((item) =>
             item.id === product.id
-              ? { ...item, qty: item.qty + 1, stock: available, sellingPrice: Number(product.sellingPrice) }
+              ? {
+                  ...item,
+                  qty: item.qty + 1,
+                  stock: available,
+                  sellingPrice: Number(product.sellingPrice),
+                }
               : item
           );
         }
@@ -150,6 +238,8 @@ export default function BillingPage({ products, settings, isOnline, onPrintRecei
             gstPercent: Number(product.gstPercent || 0),
             stock: available,
             qty: 1,
+            discountType: 'amount',
+            discountValue: 0,
           },
         ];
       });
@@ -158,17 +248,52 @@ export default function BillingPage({ products, settings, isOnline, onPrintRecei
     [beepEnabled, flashRow, focusScanBox, showScanFeedback]
   );
 
-  function handleScanSubmit(e) {
-    e.preventDefault();
-    const code = scanInput.trim();
-    if (!code) {
+  function processScanCode(code, fromButtonClick = false) {
+    const cleanCode = code.trim();
+    if (!cleanCode) {
       focusScanBox();
       return;
     }
+
+    // Duplicate scan debounce (300ms)
+    const now = Date.now();
+    if (
+      lastScanRef.current.code === cleanCode &&
+      now - lastScanRef.current.time < 300
+    ) {
+      setScanInput('');
+      return;
+    }
+
+    // Scanner velocity check when submitted via Enter (not button click / paste / fill)
+    const times = keyTimesRef.current;
+    const wasPasted = pastedRef.current;
+    keyTimesRef.current = [];
+    pastedRef.current = false;
+
+    if (!fromButtonClick && !wasPasted && times.length >= 4) {
+      let totalGap = 0;
+      for (let i = 1; i < times.length; i += 1) {
+        totalGap += times[i] - times[i - 1];
+      }
+      const avgGap = totalGap / (times.length - 1);
+      if (avgGap > 120) {
+        // Ignore accidental slow manual typing on Enter; user can click Add or Search
+        setScanInput('');
+        showScanFeedback(
+          'error',
+          'Slow manual typing ignored. Use barcode scanner or click Add / Search by name.'
+        );
+        focusScanBox();
+        return;
+      }
+    }
+
+    lastScanRef.current = { code: cleanCode, time: now };
     setScanInput('');
 
     const matched = products.find(
-      (p) => String(p.barcode || '').trim().toLowerCase() === code.toLowerCase()
+      (p) => String(p.barcode || '').trim().toLowerCase() === cleanCode.toLowerCase()
     );
     if (!matched) {
       playErrorBeep(beepEnabled);
@@ -177,6 +302,23 @@ export default function BillingPage({ products, settings, isOnline, onPrintRecei
       return;
     }
     addProductToCart(matched);
+  }
+
+  function handleScanKeyDown(e) {
+    if (e.key === 'Enter') {
+      return;
+    }
+    if (e.key.length === 1) {
+      keyTimesRef.current.push(Date.now());
+      if (keyTimesRef.current.length > 40) {
+        keyTimesRef.current.shift();
+      }
+    }
+  }
+
+  function handleScanSubmit(e) {
+    e.preventDefault();
+    processScanCode(scanInput, false);
   }
 
   function updateItemQty(productId, nextQtyRaw) {
@@ -189,21 +331,108 @@ export default function BillingPage({ products, settings, isOnline, onPrintRecei
     focusScanBox();
   }
 
+  function updateItemDiscount(productId, field, value) {
+    setCart((prev) =>
+      prev.map((item) => (item.id === productId ? { ...item, [field]: value } : item))
+    );
+  }
+
   function removeItem(productId) {
     setCart((prev) => prev.filter((item) => item.id !== productId));
     focusScanBox();
   }
 
   const totals = useMemo(
-    () => computeCartTotals(cart, discountType, discountValue),
-    [cart, discountType, discountValue]
+    () => computeCartTotals(cart, discountType, discountValue, pricesIncludeGst),
+    [cart, discountType, discountValue, pricesIncludeGst]
+  );
+
+  const splitPaymentsSum = useMemo(
+    () =>
+      round2(
+        paymentParts.reduce((s, p) => s + Math.max(0, Number(p.amount || 0)), 0)
+      ),
+    [paymentParts]
   );
 
   const cashReceivedNum = Number(amountReceived || 0);
   const changeToReturn =
-    paymentMode === 'Cash' && amountReceived !== ''
+    !splitMode && paymentMode === 'Cash' && amountReceived !== ''
       ? Math.max(0, cashReceivedNum - totals.total)
       : 0;
+
+  const submitBillToServer = useCallback(
+    async (adminApproval = null) => {
+      setSaving(true);
+      setSaveError('');
+      try {
+        const cleanMobile = customerMobile.replace(/\D+/g, '');
+        const payments = splitMode
+          ? paymentParts
+              .filter((p) => Number(p.amount || 0) > 0)
+              .map((p) => ({ mode: p.mode, amount: round2(Number(p.amount)) }))
+          : [
+              {
+                mode: paymentMode,
+                amount: totals.total,
+                ...(paymentMode === 'Cash' && amountReceived !== ''
+                  ? { receivedAmount: cashReceivedNum }
+                  : {}),
+              },
+            ];
+
+        const payload = {
+          items: cart.map((item) => ({
+            productId: item.id,
+            qty: item.qty,
+            discountType: item.discountType || 'amount',
+            discountValue: Number(item.discountValue || 0),
+          })),
+          discountType,
+          discountValue: Number(discountValue || 0),
+          payments,
+          customer:
+            cleanMobile || customerName.trim()
+              ? { mobile: cleanMobile, name: customerName.trim() }
+              : null,
+          adminApproval,
+        };
+
+        const response = await callBackend('create_bill', payload);
+        const created = response.data;
+        setSavedBill(created);
+        setCart([]);
+        setDiscountValue('');
+        setAmountReceived('');
+        setCustomerMobile('');
+        setCustomerName('');
+        setSplitMode(false);
+        setApprovalModalOpen(false);
+        setApprovalPin('');
+        setApprovalPassword('');
+        onPrintReceipt?.(created);
+      } catch (err) {
+        const msg = err?.message || 'Could not save the bill. Please check stock and try again.';
+        setSaveError(msg);
+      } finally {
+        setSaving(false);
+      }
+    },
+    [
+      amountReceived,
+      cart,
+      cashReceivedNum,
+      customerMobile,
+      customerName,
+      discountType,
+      discountValue,
+      onPrintReceipt,
+      paymentMode,
+      paymentParts,
+      splitMode,
+      totals.total,
+    ]
+  );
 
   const handleSaveAndPrint = useCallback(async () => {
     setSaveError('');
@@ -218,49 +447,137 @@ export default function BillingPage({ products, settings, isOnline, onPrintRecei
       );
       return;
     }
-    if (paymentMode === 'Cash' && amountReceived !== '' && cashReceivedNum + 0.01 < totals.total) {
+
+    const cleanMobile = customerMobile.replace(/\D+/g, '');
+    if (cleanMobile && (cleanMobile.length < 10 || cleanMobile.length > 15)) {
+      setSaveError('Customer mobile number must be 10–15 digits (or leave it blank).');
+      return;
+    }
+
+    if (splitMode) {
+      if (Math.abs(splitPaymentsSum - totals.total) > 0.05) {
+        setSaveError(
+          `Split payments (${formatINR(splitPaymentsSum)}) must equal Grand Total (${formatINR(totals.total)}).`
+        );
+        return;
+      }
+    } else if (
+      paymentMode === 'Cash' &&
+      amountReceived !== '' &&
+      cashReceivedNum + 0.01 < totals.total
+    ) {
       setSaveError('Cash received is less than the Grand Total.');
       return;
     }
 
-    setSaving(true);
-    try {
-      const payload = {
-        items: cart.map((item) => ({ productId: item.id, qty: item.qty })),
-        discountType,
-        discountValue: Number(discountValue || 0),
-        paymentMode,
-        amountReceived:
-          paymentMode === 'Cash' && amountReceived !== '' ? cashReceivedNum : null,
-      };
-      const response = await callBackend('create_bill', payload);
-      const created = response.data;
-      setSavedBill(created);
-      setCart([]);
-      setDiscountValue('');
-      setAmountReceived('');
-      onPrintReceipt?.(created);
-    } catch (err) {
-      const msg =
-        err?.message || 'Could not save the bill. Please check stock and try again.';
-      setSaveError(msg);
-    } finally {
-      setSaving(false);
+    if (!isAdmin && totals.effectiveDiscountPercent > maxCashierDiscount + 0.01) {
+      setApprovalError('');
+      setApprovalModalOpen(true);
+      return;
     }
+
+    await submitBillToServer(null);
   }, [
     amountReceived,
-    cart,
+    cart.length,
     cashReceivedNum,
-    discountType,
-    discountValue,
+    customerMobile,
     focusScanBox,
+    isAdmin,
     isOnline,
-    onPrintReceipt,
+    maxCashierDiscount,
     paymentMode,
+    splitMode,
+    splitPaymentsSum,
+    submitBillToServer,
+    totals.effectiveDiscountPercent,
     totals.total,
   ]);
 
-  // Keyboard shortcuts: F2 focuses scan box, F9 saves and prints bill
+  async function handleAdminApprovalSubmit(e) {
+    e.preventDefault();
+    setApprovalError('');
+    if (approvalMethod === 'pin') {
+      if (!approvalPin.trim()) {
+        setApprovalError('Enter Owner approval PIN.');
+        return;
+      }
+      await submitBillToServer({ pin: approvalPin.trim() });
+    } else {
+      if (!approvalEmail.trim() || !approvalPassword) {
+        setApprovalError('Enter Admin email and password.');
+        return;
+      }
+      try {
+        const token = await getAdminOverrideToken(approvalEmail, approvalPassword);
+        await submitBillToServer({ idToken: token });
+      } catch {
+        setApprovalError('Incorrect Admin email or password.');
+      }
+    }
+  }
+
+  async function handleHoldBill() {
+    if (cart.length === 0) return;
+    if (!isOnline) {
+      setSaveError('Connect to internet to park a held bill in Firestore.');
+      return;
+    }
+    try {
+      await addDoc(collection(db, 'heldBills'), {
+        cashierId: userProfile.uid,
+        cashierName: userProfile.name || userProfile.email,
+        items: cart.map((it) => ({
+          id: it.id,
+          name: it.name,
+          size: it.size || '',
+          color: it.color || '',
+          barcode: it.barcode || '',
+          sellingPrice: Number(it.sellingPrice || 0),
+          gstPercent: Number(it.gstPercent || 0),
+          qty: Number(it.qty || 1),
+          discountType: it.discountType || 'amount',
+          discountValue: Number(it.discountValue || 0),
+        })),
+        customerName: customerName.trim(),
+        customerMobile: customerMobile.replace(/\D+/g, ''),
+        discountType,
+        discountValue: Number(discountValue || 0),
+        note: `Held at ${new Date().toLocaleTimeString('en-IN')}`,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      setCart([]);
+      setDiscountValue('');
+      setCustomerMobile('');
+      setCustomerName('');
+      showScanFeedback('success', 'Bill put on hold. You can resume it anytime.');
+      focusScanBox();
+    } catch (err) {
+      setSaveError(err?.message || 'Could not hold bill.');
+    }
+  }
+
+  async function handleResumeHeldBill(held) {
+    const refreshedItems = (held.items || []).map((item) => {
+      const live = products.find((p) => p.id === item.id);
+      return {
+        ...item,
+        stock: live ? Number(live.stock || 0) : 99,
+        sellingPrice: live ? Number(live.sellingPrice || 0) : Number(item.sellingPrice || 0),
+      };
+    });
+    setCart(refreshedItems);
+    setCustomerName(held.customerName || '');
+    setCustomerMobile(held.customerMobile || '');
+    setDiscountType(held.discountType || 'amount');
+    setDiscountValue(held.discountValue ? String(held.discountValue) : '');
+    await deleteDoc(doc(db, 'heldBills', held.id));
+    setHeldModalOpen(false);
+    showScanFeedback('success', 'Held bill resumed.');
+    requestAnimationFrame(() => scanRef.current?.focus());
+  }
+
   useEffect(() => {
     function onKeyDown(e) {
       if (e.key === 'F2') {
@@ -306,11 +623,19 @@ export default function BillingPage({ products, settings, isOnline, onPrintRecei
         <div>
           <h1 className="page-title">Counter Billing</h1>
           <p className="page-subtitle">
-            Scan item barcodes to add to bill • Press <strong>F2</strong> to scan,{' '}
-            <strong>F9</strong> to save & print
+            Scan item barcodes • <strong>F2</strong> scan, <strong>F9</strong> save & print •{' '}
+            {pricesIncludeGst ? 'MRP includes GST' : 'Prices exclude GST'}
           </p>
         </div>
         <div className="header-actions">
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => setHeldModalOpen(true)}
+          >
+            <PauseIcon size={18} />
+            <span>Held Bills ({heldBills.length})</span>
+          </button>
           <button
             type="button"
             className="btn btn-outline"
@@ -350,7 +675,7 @@ export default function BillingPage({ products, settings, isOnline, onPrintRecei
       )}
 
       <div className="billing-layout">
-        {/* Left side: Scan box + Cart Table */}
+        {/* Left side: Scan box + Cart */}
         <div>
           <form
             onSubmit={handleScanSubmit}
@@ -375,9 +700,17 @@ export default function BillingPage({ products, settings, isOnline, onPrintRecei
                 aria-label="Scan item barcode"
                 value={scanInput}
                 onChange={(e) => setScanInput(e.target.value)}
+                onKeyDown={handleScanKeyDown}
+                onPaste={() => {
+                  pastedRef.current = true;
+                }}
                 autoFocus
               />
-              <button type="submit" className="btn btn-primary btn-lg">
+              <button
+                type="button"
+                className="btn btn-primary btn-lg"
+                onClick={() => processScanCode(scanInput, true)}
+              >
                 Add
               </button>
             </div>
@@ -423,24 +756,30 @@ export default function BillingPage({ products, settings, isOnline, onPrintRecei
                 justifyContent: 'space-between',
                 padding: '14px 18px',
                 borderBottom: '1px solid var(--color-border)',
+                gap: 8,
+                flexWrap: 'wrap',
               }}
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 700 }}>
                 <CartIcon size={20} />
-                <span>
-                  Current Bill Items ({cart.reduce((s, i) => s + i.qty, 0)})
-                </span>
+                <span>Current Bill Items ({cart.reduce((s, i) => s + i.qty, 0)})</span>
               </span>
               {cart.length > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-ghost"
-                  style={{ color: 'var(--color-error)' }}
-                  onClick={() => setCancelConfirmOpen(true)}
-                >
-                  <TrashIcon size={16} />
-                  <span>Cancel bill</span>
-                </button>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button type="button" className="btn btn-sm btn-outline" onClick={handleHoldBill}>
+                    <PauseIcon size={15} />
+                    <span>Hold bill</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{ color: 'var(--color-error)' }}
+                    onClick={() => setCancelConfirmOpen(true)}
+                  >
+                    <TrashIcon size={16} />
+                    <span>Clear cart</span>
+                  </button>
+                </div>
               )}
             </div>
 
@@ -461,75 +800,108 @@ export default function BillingPage({ products, settings, isOnline, onPrintRecei
                     <tr>
                       <th>Item</th>
                       <th>Qty</th>
+                      <th>Line Disc</th>
                       <th>Price</th>
                       <th>Line Total</th>
                       <th aria-label="Remove" />
                     </tr>
                   </thead>
                   <tbody>
-                    {cart.map((item) => (
-                      <tr
-                        key={item.id}
-                        className={highlightedId === item.id ? 'row-highlight' : ''}
-                      >
-                        <td>
-                          <div style={{ fontWeight: 600 }}>{item.name}</div>
-                          <div style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
-                            {item.size ? `Size: ${item.size} • ` : ''}
-                            GST {item.gstPercent}% • Stock: {item.stock}
-                          </div>
-                        </td>
-                        <td>
-                          <div className="qty-control">
+                    {cart.map((item) => {
+                      const lineGross = item.sellingPrice * item.qty;
+                      const ldv = Math.max(0, Number(item.discountValue || 0));
+                      const lineDisc =
+                        item.discountType === 'percent'
+                          ? round2((lineGross * Math.min(ldv, 100)) / 100)
+                          : round2(Math.min(ldv, lineGross));
+                      const lineNet = round2(lineGross - lineDisc);
+                      return (
+                        <tr
+                          key={item.id}
+                          className={highlightedId === item.id ? 'row-highlight' : ''}
+                        >
+                          <td>
+                            <div style={{ fontWeight: 600 }}>{item.name}</div>
+                            <div style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
+                              {item.size ? `Size: ${item.size} • ` : ''}
+                              GST {item.gstPercent}% • Stock: {item.stock}
+                            </div>
+                          </td>
+                          <td>
+                            <div className="qty-control">
+                              <button
+                                type="button"
+                                className="qty-btn"
+                                onClick={() =>
+                                  item.qty > 1
+                                    ? updateItemQty(item.id, item.qty - 1)
+                                    : removeItem(item.id)
+                                }
+                              >
+                                -
+                              </button>
+                              <input
+                                type="number"
+                                min={1}
+                                max={item.stock}
+                                className="qty-input"
+                                value={item.qty}
+                                onChange={(e) => updateItemQty(item.id, e.target.value)}
+                              />
+                              <button
+                                type="button"
+                                className="qty-btn"
+                                onClick={() => updateItemQty(item.id, item.qty + 1)}
+                                disabled={item.qty >= item.stock}
+                              >
+                                +
+                              </button>
+                            </div>
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                className="qty-input"
+                                style={{ width: 64 }}
+                                placeholder="0"
+                                aria-label={`Line discount for ${item.name}`}
+                                value={item.discountValue || ''}
+                                onChange={(e) =>
+                                  updateItemDiscount(item.id, 'discountValue', e.target.value)
+                                }
+                              />
+                              <select
+                                className="select"
+                                style={{ width: 56, minHeight: 36, padding: '4px 6px' }}
+                                value={item.discountType || 'amount'}
+                                onChange={(e) =>
+                                  updateItemDiscount(item.id, 'discountType', e.target.value)
+                                }
+                                aria-label={`Discount unit for ${item.name}`}
+                              >
+                                <option value="amount">₹</option>
+                                <option value="percent">%</option>
+                              </select>
+                            </div>
+                          </td>
+                          <td>{formatINR(item.sellingPrice)}</td>
+                          <td style={{ fontWeight: 700 }}>{formatINR(lineNet)}</td>
+                          <td>
                             <button
                               type="button"
-                              className="qty-btn"
-                              aria-label={`Decrease quantity of ${item.name}`}
-                              onClick={() =>
-                                item.qty > 1
-                                  ? updateItemQty(item.id, item.qty - 1)
-                                  : removeItem(item.id)
-                              }
+                              className="btn btn-sm btn-ghost"
+                              style={{ color: 'var(--color-error)' }}
+                              onClick={() => removeItem(item.id)}
                             >
-                              -
+                              <TrashIcon size={18} />
                             </button>
-                            <input
-                              type="number"
-                              min={1}
-                              max={item.stock}
-                              className="qty-input"
-                              aria-label={`Quantity for ${item.name}`}
-                              value={item.qty}
-                              onChange={(e) => updateItemQty(item.id, e.target.value)}
-                            />
-                            <button
-                              type="button"
-                              className="qty-btn"
-                              aria-label={`Increase quantity of ${item.name}`}
-                              onClick={() => updateItemQty(item.id, item.qty + 1)}
-                              disabled={item.qty >= item.stock}
-                            >
-                              +
-                            </button>
-                          </div>
-                        </td>
-                        <td>{formatINR(item.sellingPrice)}</td>
-                        <td style={{ fontWeight: 700 }}>
-                          {formatINR(item.sellingPrice * item.qty)}
-                        </td>
-                        <td>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-ghost"
-                            style={{ color: 'var(--color-error)' }}
-                            aria-label={`Remove ${item.name}`}
-                            onClick={() => removeItem(item.id)}
-                          >
-                            <TrashIcon size={18} />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -537,21 +909,53 @@ export default function BillingPage({ products, settings, isOnline, onPrintRecei
           </div>
         </div>
 
-        {/* Right side: Totals, Discount, Payment Mode, Save & Print */}
+        {/* Right side: Customer, Totals, Split/Single Payment, Save & Print */}
         <div className="card" style={{ position: 'sticky', top: 20 }}>
-          <h2 style={{ margin: '0 0 14px', fontSize: '1.15rem', fontWeight: 700 }}>
+          <h2 style={{ margin: '0 0 12px', fontSize: '1.15rem', fontWeight: 700 }}>
             Bill Summary
           </h2>
 
+          {/* Optional Customer */}
+          <div className="form-grid" style={{ gap: 10, marginBottom: 12 }}>
+            <div className="field">
+              <label className="field-label" htmlFor="cust-mobile" style={{ fontSize: '0.84rem' }}>
+                Customer Mobile (optional)
+              </label>
+              <input
+                id="cust-mobile"
+                type="tel"
+                className="input"
+                style={{ minHeight: 40 }}
+                placeholder="10-digit mobile"
+                value={customerMobile}
+                onChange={(e) => setCustomerMobile(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="cust-name" style={{ fontSize: '0.84rem' }}>
+                Customer Name (optional)
+              </label>
+              <input
+                id="cust-name"
+                type="text"
+                className="input"
+                style={{ minHeight: 40 }}
+                placeholder="Walk-in"
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+              />
+            </div>
+          </div>
+
           <div className="summary-row">
-            <span style={{ color: 'var(--color-text-secondary)' }}>Subtotal</span>
+            <span style={{ color: 'var(--color-text-secondary)' }}>Taxable Subtotal</span>
             <strong>{formatINR(totals.subtotal)}</strong>
           </div>
 
-          <div style={{ margin: '10px 0' }}>
+          <div style={{ margin: '8px 0' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
               <label className="field-label" htmlFor="discount-input">
-                Discount
+                Whole-Bill Discount
               </label>
               <div style={{ display: 'flex', gap: 6 }}>
                 <button
@@ -576,22 +980,33 @@ export default function BillingPage({ products, settings, isOnline, onPrintRecei
               min="0"
               step="any"
               className="input"
+              style={{ minHeight: 40 }}
               placeholder={discountType === 'percent' ? 'e.g. 10 (%)' : 'e.g. 100 (₹)'}
               value={discountValue}
               onChange={(e) => setDiscountValue(e.target.value)}
             />
+            {!isAdmin && totals.effectiveDiscountPercent > maxCashierDiscount + 0.01 && (
+              <div className="badge badge-warning" style={{ marginTop: 6 }}>
+                <ShieldIcon size={14} />
+                <span>
+                  {totals.effectiveDiscountPercent}% discount exceeds {maxCashierDiscount}% limit — Admin PIN/password needed on save
+                </span>
+              </div>
+            )}
           </div>
 
           {totals.discount > 0 && (
             <div className="summary-row" style={{ color: 'var(--color-success)' }}>
-              <span>Discount Applied</span>
+              <span>Total Discount ({totals.effectiveDiscountPercent}%)</span>
               <strong>-{formatINR(totals.discount)}</strong>
             </div>
           )}
 
           <div className="summary-row">
-            <span style={{ color: 'var(--color-text-secondary)' }}>GST</span>
-            <strong>{formatINR(totals.gst)}</strong>
+            <span style={{ color: 'var(--color-text-secondary)' }}>CGST + SGST</span>
+            <strong>
+              {formatINR(totals.cgst)} + {formatINR(totals.sgst)}
+            </strong>
           </div>
 
           <div className="grand-total-box">
@@ -599,87 +1014,190 @@ export default function BillingPage({ products, settings, isOnline, onPrintRecei
             <span className="grand-total-value">{formatINR(totals.total)}</span>
           </div>
 
-          <div>
-            <div className="field-label">Payment Mode</div>
-            <div className="payment-pills">
-              {['Cash', 'UPI', 'Card'].map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  className={`payment-pill ${paymentMode === mode ? 'selected' : ''}`}
-                  onClick={() => setPaymentMode(mode)}
-                >
-                  <RupeeIcon size={16} />
-                  <span>{mode}</span>
-                </button>
-              ))}
-            </div>
+          {/* Payment Mode: Single vs Split */}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span className="field-label">Payment Mode</span>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline"
+              onClick={() => {
+                setSplitMode((s) => {
+                  const next = !s;
+                  if (next) {
+                    setPaymentParts([
+                      { mode: 'Cash', amount: String(Math.floor(totals.total / 2)) },
+                      { mode: 'UPI', amount: String(round2(totals.total - Math.floor(totals.total / 2))) },
+                    ]);
+                  }
+                  return next;
+                });
+              }}
+            >
+              {splitMode ? 'Single Payment' : 'Split Payment (Cash + UPI)'}
+            </button>
           </div>
 
-          {paymentMode === 'Cash' && (
+          {!splitMode ? (
+            <>
+              <div className="payment-pills">
+                {['Cash', 'UPI', 'Card'].map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={`payment-pill ${paymentMode === mode ? 'selected' : ''}`}
+                    onClick={() => setPaymentMode(mode)}
+                  >
+                    <RupeeIcon size={16} />
+                    <span>{mode}</span>
+                  </button>
+                ))}
+              </div>
+
+              {paymentMode === 'Cash' && (
+                <div
+                  style={{
+                    background: 'var(--color-bg)',
+                    padding: 12,
+                    borderRadius: 'var(--radius-sm)',
+                    marginBottom: 14,
+                  }}
+                >
+                  <div className="field">
+                    <label className="field-label" htmlFor="cash-received">
+                      Cash Received (₹)
+                    </label>
+                    <input
+                      id="cash-received"
+                      type="number"
+                      min="0"
+                      step="any"
+                      className="input"
+                      placeholder="Enter cash given by customer"
+                      value={amountReceived}
+                      onChange={(e) => setAmountReceived(e.target.value)}
+                    />
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+                      {[Math.ceil(totals.total), 500, 1000, 2000]
+                        .filter((v, idx, arr) => v > 0 && arr.indexOf(v) === idx)
+                        .map((quickAmt) => (
+                          <button
+                            key={quickAmt}
+                            type="button"
+                            className="btn btn-sm btn-outline"
+                            onClick={() => setAmountReceived(String(quickAmt))}
+                          >
+                            ₹{quickAmt}
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+                  {amountReceived !== '' && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        marginTop: 10,
+                        fontSize: '1.05rem',
+                        fontWeight: 700,
+                        color:
+                          cashReceivedNum + 0.01 < totals.total
+                            ? 'var(--color-error)'
+                            : 'var(--color-success)',
+                      }}
+                    >
+                      <span>
+                        {cashReceivedNum + 0.01 < totals.total
+                          ? 'Short Amount'
+                          : 'Change to Return'}
+                      </span>
+                      <span>
+                        {cashReceivedNum + 0.01 < totals.total
+                          ? formatINR(totals.total - cashReceivedNum)
+                          : formatINR(changeToReturn)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          ) : (
             <div
               style={{
                 background: 'var(--color-bg)',
                 padding: 12,
                 borderRadius: 'var(--radius-sm)',
-                marginBottom: 14,
+                margin: '10px 0 14px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
               }}
             >
-              <div className="field">
-                <label className="field-label" htmlFor="cash-received">
-                  Cash Received (₹)
-                </label>
-                <input
-                  id="cash-received"
-                  type="number"
-                  min="0"
-                  step="any"
-                  className="input"
-                  placeholder="Enter cash given by customer"
-                  value={amountReceived}
-                  onChange={(e) => setAmountReceived(e.target.value)}
-                />
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-                  {[Math.ceil(totals.total), 500, 1000, 2000]
-                    .filter((v, idx, arr) => v > 0 && arr.indexOf(v) === idx)
-                    .map((quickAmt) => (
-                      <button
-                        key={quickAmt}
-                        type="button"
-                        className="btn btn-sm btn-outline"
-                        onClick={() => setAmountReceived(String(quickAmt))}
-                      >
-                        ₹{quickAmt}
-                      </button>
-                    ))}
+              {paymentParts.map((part, idx) => (
+                <div key={idx} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <select
+                    className="select"
+                    style={{ width: 110, minHeight: 40 }}
+                    value={part.mode}
+                    onChange={(e) =>
+                      setPaymentParts((prev) =>
+                        prev.map((p, i) => (i === idx ? { ...p, mode: e.target.value } : p))
+                      )
+                    }
+                  >
+                    <option value="Cash">Cash</option>
+                    <option value="UPI">UPI</option>
+                    <option value="Card">Card</option>
+                  </select>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    className="input"
+                    style={{ minHeight: 40 }}
+                    placeholder="Amount (₹)"
+                    value={part.amount}
+                    onChange={(e) =>
+                      setPaymentParts((prev) =>
+                        prev.map((p, i) => (i === idx ? { ...p, amount: e.target.value } : p))
+                      )
+                    }
+                  />
+                  {paymentParts.length > 2 && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      onClick={() =>
+                        setPaymentParts((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                    >
+                      <TrashIcon size={16} />
+                    </button>
+                  )}
                 </div>
-              </div>
-              {amountReceived !== '' && (
-                <div
+              ))}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline"
+                  onClick={() =>
+                    setPaymentParts((prev) => [...prev, { mode: 'Card', amount: '' }])
+                  }
+                >
+                  <PlusIcon size={14} /> Add mode
+                </button>
+                <span
                   style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    marginTop: 10,
-                    fontSize: '1.05rem',
                     fontWeight: 700,
+                    fontSize: '0.9rem',
                     color:
-                      cashReceivedNum + 0.01 < totals.total
-                        ? 'var(--color-error)'
-                        : 'var(--color-success)',
+                      Math.abs(splitPaymentsSum - totals.total) <= 0.05
+                        ? 'var(--color-success)'
+                        : 'var(--color-error)',
                   }}
                 >
-                  <span>
-                    {cashReceivedNum + 0.01 < totals.total
-                      ? 'Short Amount'
-                      : 'Change to Return'}
-                  </span>
-                  <span>
-                    {cashReceivedNum + 0.01 < totals.total
-                      ? formatINR(totals.total - cashReceivedNum)
-                      : formatINR(changeToReturn)}
-                  </span>
-                </div>
-              )}
+                  Paid: {formatINR(splitPaymentsSum)} / {formatINR(totals.total)}
+                </span>
+              </div>
             </div>
           )}
 
@@ -696,7 +1214,7 @@ export default function BillingPage({ products, settings, isOnline, onPrintRecei
         </div>
       </div>
 
-      {/* Backup Search by Name Modal */}
+      {/* Search by Name Modal */}
       {searchModalOpen && (
         <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Search product by name">
           <div className="modal-card" style={{ maxWidth: 660 }}>
@@ -778,10 +1296,168 @@ export default function BillingPage({ products, settings, isOnline, onPrintRecei
         </div>
       )}
 
-      {/* Confirm Cancel Bill */}
+      {/* Held Bills Modal */}
+      {heldModalOpen && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Held bills">
+          <div className="modal-card" style={{ maxWidth: 620 }}>
+            <div className="modal-header">
+              <h2 className="modal-title">Held Bills ({heldBills.length})</h2>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline"
+                onClick={() => {
+                  setHeldModalOpen(false);
+                  requestAnimationFrame(() => scanRef.current?.focus());
+                }}
+              >
+                Close
+              </button>
+            </div>
+            {heldBills.length === 0 ? (
+              <div className="empty-state" style={{ padding: 24 }}>
+                No held bills right now. Use &ldquo;Hold bill&rdquo; when a customer steps away.
+              </div>
+            ) : (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Customer</th>
+                      <th>Items</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {heldBills.map((h) => (
+                      <tr key={h.id}>
+                        <td>{formatDateTime(h.createdAt)}</td>
+                        <td>{h.customerName || h.customerMobile || 'Walk-in'}</td>
+                        <td>{(h.items || []).reduce((s, it) => s + Number(it.qty || 0), 0)}</td>
+                        <td>
+                          <div style={{ display: 'flex', gap: 6 }}>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary"
+                              onClick={() => handleResumeHeldBill(h)}
+                            >
+                              Resume
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-ghost"
+                              style={{ color: 'var(--color-error)' }}
+                              onClick={() => deleteDoc(doc(db, 'heldBills', h.id))}
+                            >
+                              <TrashIcon size={16} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Admin Discount Approval Modal */}
+      {approvalModalOpen && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Admin discount approval">
+          <div className="modal-card" style={{ maxWidth: 460 }}>
+            <div className="modal-header">
+              <h2 className="modal-title">Admin Approval Required</h2>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline"
+                onClick={() => setApprovalModalOpen(false)}
+              >
+                Cancel
+              </button>
+            </div>
+            <p style={{ marginTop: 0, color: 'var(--color-text-secondary)' }}>
+              Total discount is <strong>{totals.effectiveDiscountPercent}%</strong>, which exceeds the
+              cashier limit of <strong>{maxCashierDiscount}%</strong>.
+            </p>
+            {approvalError && (
+              <div className="alert-banner alert-error" role="alert">
+                <span>{approvalError}</span>
+              </div>
+            )}
+            <div className="tab-bar" style={{ marginBottom: 12 }}>
+              <button
+                type="button"
+                className={`tab-btn ${approvalMethod === 'pin' ? 'active' : ''}`}
+                onClick={() => setApprovalMethod('pin')}
+              >
+                Owner PIN
+              </button>
+              <button
+                type="button"
+                className={`tab-btn ${approvalMethod === 'password' ? 'active' : ''}`}
+                onClick={() => setApprovalMethod('password')}
+              >
+                Admin Password
+              </button>
+            </div>
+            <form onSubmit={handleAdminApprovalSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {approvalMethod === 'pin' ? (
+                <div className="field">
+                  <label className="field-label" htmlFor="appr-pin">
+                    Owner Approval PIN
+                  </label>
+                  <input
+                    id="appr-pin"
+                    type="password"
+                    className="input"
+                    value={approvalPin}
+                    onChange={(e) => setApprovalPin(e.target.value)}
+                    autoFocus
+                  />
+                </div>
+              ) : (
+                <>
+                  <div className="field">
+                    <label className="field-label" htmlFor="appr-email">
+                      Admin Email
+                    </label>
+                    <input
+                      id="appr-email"
+                      type="email"
+                      className="input"
+                      value={approvalEmail}
+                      onChange={(e) => setApprovalEmail(e.target.value)}
+                      autoFocus
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="field-label" htmlFor="appr-pass">
+                      Admin Password
+                    </label>
+                    <input
+                      id="appr-pass"
+                      type="password"
+                      className="input"
+                      value={approvalPassword}
+                      onChange={(e) => setApprovalPassword(e.target.value)}
+                    />
+                  </div>
+                </>
+              )}
+              <button type="submit" className="btn btn-primary btn-lg" disabled={saving}>
+                {saving ? 'Verifying & Saving...' : 'Approve & Save Bill'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Clear Cart */}
       <ConfirmModal
         open={cancelConfirmOpen}
-        title="Cancel current bill?"
+        title="Clear current cart?"
         message="This will remove all items from the current cart. No bill will be saved and stock will not change."
         confirmLabel="Yes, clear cart"
         cancelLabel="Keep billing"
@@ -803,14 +1479,13 @@ export default function BillingPage({ products, settings, isOnline, onPrintRecei
         <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Bill saved">
           <div className="modal-card" style={{ maxWidth: 480 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 14 }}>
-              <span className="badge badge-success" style={{ padding: '10px' }}>
+              <span className="badge badge-success" style={{ padding: 10 }}>
                 <CheckCircleIcon size={24} />
               </span>
               <div>
                 <h2 className="modal-title">Bill saved — {savedBill.billNumber}</h2>
                 <p style={{ margin: '2px 0 0', color: 'var(--color-text-secondary)' }}>
-                  Total: <strong>{formatINR(savedBill.total)}</strong> • Paid via{' '}
-                  {savedBill.paymentMode}
+                  Total: <strong>{formatINR(savedBill.total)}</strong> • {savedBill.paymentMode}
                 </p>
               </div>
             </div>
