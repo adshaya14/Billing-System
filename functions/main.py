@@ -497,17 +497,12 @@ def create_bill(req: https_fn.CallableRequest) -> dict[str, Any]:
         )
 
     items_by_product: dict[str, dict[str, Any]] = {}
+    manual_items: list[dict[str, Any]] = []
     for entry in raw_items:
         if not isinstance(entry, dict):
             raise https_fn.HttpsError(
                 code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
                 message="Invalid cart item format.",
-            )
-        product_id = str(entry.get("productId", "")).strip()
-        if not product_id:
-            raise https_fn.HttpsError(
-                code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
-                message="Each item must include a productId.",
             )
         try:
             qty = int(entry.get("qty", 0))
@@ -529,6 +524,33 @@ def create_bill(req: https_fn.CallableRequest) -> dict[str, Any]:
             line_disc_val = max(0.0, float(entry.get("discountValue", 0) or 0))
         except (TypeError, ValueError):
             line_disc_val = 0.0
+
+        is_no_barcode = bool(entry.get("noBarcode"))
+        if is_no_barcode:
+            manual_price = _round2(max(0.0, float(entry.get("price", 0) or 0)))
+            manual_gst = _round2(min(100.0, max(0.0, float(entry.get("gstPercent", 0) or 0))))
+            manual_cat = str(entry.get("category", "Other Accessories")).strip()[:100] or "Other Accessories"
+            manual_name = str(entry.get("name", "")).strip()[:200] or f"{manual_cat} (No Barcode)"
+            manual_items.append(
+                {
+                    "productId": str(entry.get("productId") or f"manual-{len(manual_items) + 1}"),
+                    "name": manual_name,
+                    "category": manual_cat,
+                    "price": manual_price,
+                    "gstPercent": manual_gst,
+                    "qty": qty,
+                    "discountType": line_disc_type,
+                    "discountValue": line_disc_val,
+                }
+            )
+            continue
+
+        product_id = str(entry.get("productId", "")).strip()
+        if not product_id:
+            raise https_fn.HttpsError(
+                code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+                message="Each item must include a productId.",
+            )
 
         if product_id in items_by_product:
             items_by_product[product_id]["qty"] += qty
@@ -660,9 +682,39 @@ def create_bill(req: https_fn.CallableRequest) -> dict[str, Any]:
                     "lineDiscountValue": _round2(item_req["discountValue"]),
                     "lineDiscount": line_disc,
                     "lineAfterLineDiscount": line_after_disc,
+                    "noBarcode": False,
                 }
             )
             stock_updates.append((product_refs[pid], current_stock - qty))
+
+        for mitem in manual_items:
+            m_gross = _round2(mitem["price"] * mitem["qty"])
+            if mitem["discountType"] == "percent":
+                pct = min(mitem["discountValue"], 100.0)
+                m_disc = _round2(m_gross * pct / 100.0)
+            else:
+                m_disc = _round2(min(mitem["discountValue"], m_gross))
+            m_after = _round2(m_gross - m_disc)
+            resolved_items.append(
+                {
+                    "productId": mitem["productId"],
+                    "name": mitem["name"],
+                    "barcode": "",
+                    "size": "",
+                    "color": "",
+                    "category": mitem["category"],
+                    "qty": mitem["qty"],
+                    "price": mitem["price"],
+                    "gstPercent": mitem["gstPercent"],
+                    "lineGross": m_gross,
+                    "lineSubtotal": m_gross,
+                    "lineDiscountType": mitem["discountType"],
+                    "lineDiscountValue": _round2(mitem["discountValue"]),
+                    "lineDiscount": m_disc,
+                    "lineAfterLineDiscount": m_after,
+                    "noBarcode": True,
+                }
+            )
 
         totals = _compute_bill_totals(
             resolved_items,

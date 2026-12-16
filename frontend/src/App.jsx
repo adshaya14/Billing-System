@@ -244,6 +244,7 @@ export default function App() {
           {activePage === 'billing' && (
             <BillingPage
               products={products}
+              categories={categories}
               customers={customers}
               settings={settings}
               userProfile={userProfile}

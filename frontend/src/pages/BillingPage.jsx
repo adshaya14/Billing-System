@@ -15,9 +15,11 @@ import { playErrorBeep, playSuccessBeep } from '../utils/audio';
 import { computeCartTotals, formatDateTime, formatINR, round2 } from '../utils/format';
 import ConfirmModal from '../components/ConfirmModal';
 import Receipt80mm from '../components/Receipt80mm';
+import CameraScannerModal from '../components/CameraScannerModal';
 import {
   AlertIcon,
   BarcodeIcon,
+  CameraIcon,
   CartIcon,
   CheckCircleIcon,
   PauseIcon,
@@ -27,14 +29,29 @@ import {
   SearchIcon,
   ShieldIcon,
   TrashIcon,
+  UndoIcon,
   VolumeIcon,
 } from '../components/Icons';
 
 const CART_STORAGE_KEY = 'stepstyle_pos_cart_v1';
 const BEEP_STORAGE_KEY = 'stepstyle_pos_beep_v1';
+const AUTO_PRINT_STORAGE_KEY = 'stepstyle_pos_auto_print_v1';
+
+const FALLBACK_CATEGORIES = [
+  'Shoes',
+  'Sandals and Slippers',
+  'Belts',
+  'Caps',
+  'Socks',
+  'Shoe Care',
+  'Perfumes and Deodorants',
+  'Wallets and Bags',
+  'Other Accessories',
+];
 
 export default function BillingPage({
   products,
+  categories,
   customers,
   settings,
   userProfile,
@@ -49,6 +66,9 @@ export default function BillingPage({
       return [];
     }
   });
+  const [undoStack, setUndoStack] = useState([]);
+  const [pendingQty, setPendingQty] = useState(1);
+
   const [scanInput, setScanInput] = useState('');
   const [scanState, setScanState] = useState('idle');
   const [scanMessage, setScanMessage] = useState('');
@@ -67,11 +87,12 @@ export default function BillingPage({
   const [discountType, setDiscountType] = useState('amount');
   const [discountValue, setDiscountValue] = useState('');
 
-  // Optional customer info
+  // Optional customer info (collapsed by default)
+  const [showCustomerFields, setShowCustomerFields] = useState(false);
   const [customerMobile, setCustomerMobile] = useState('');
   const [customerName, setCustomerName] = useState('');
 
-  // Split payments state
+  // Split payments state (default Cash)
   const [splitMode, setSplitMode] = useState(false);
   const [paymentMode, setPaymentMode] = useState('Cash');
   const [amountReceived, setAmountReceived] = useState('');
@@ -84,12 +105,19 @@ export default function BillingPage({
   const [heldBills, setHeldBills] = useState([]);
   const [heldModalOpen, setHeldModalOpen] = useState(false);
 
-  // Modals
+  // Modals: Search, Quick Add, Camera Scanner, Clear Cart, Admin Approval, View Saved Bill
   const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [quickCategory, setQuickCategory] = useState('Shoes');
+  const [quickName, setQuickName] = useState('');
+  const [quickPrice, setQuickPrice] = useState('');
+  const [quickQty, setQuickQty] = useState('1');
+  const [cameraOpen, setCameraOpen] = useState(false);
+
   const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
   const [approvalModalOpen, setApprovalModalOpen] = useState(false);
-  const [approvalMethod, setApprovalMethod] = useState('pin'); // 'pin' | 'password'
+  const [approvalMethod, setApprovalMethod] = useState('pin');
   const [approvalPin, setApprovalPin] = useState('');
   const [approvalEmail, setApprovalEmail] = useState('');
   const [approvalPassword, setApprovalPassword] = useState('');
@@ -97,20 +125,27 @@ export default function BillingPage({
 
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
-  const [savedBill, setSavedBill] = useState(null);
+  const [savedToastBill, setSavedToastBill] = useState(null);
+  const [viewBillModal, setViewBillModal] = useState(null);
 
   const scanRef = useRef(null);
   const feedbackTimerRef = useRef(null);
   const highlightTimerRef = useRef(null);
+  const toastTimerRef = useRef(null);
   const keyTimesRef = useRef([]);
   const pastedRef = useRef(false);
   const lastScanRef = useRef({ code: '', time: 0 });
 
   const pricesIncludeGst = settings?.pricesIncludeGst !== false;
   const maxCashierDiscount = Number(settings?.maxCashierDiscountPercent ?? 10);
+  const defaultGstPercent = Number(settings?.defaultGstPercent ?? 12);
   const isAdmin = userProfile?.role === 'admin';
 
-  // Listen to held bills for this cashier (or all for admin)
+  const categoryOptions = useMemo(() => {
+    const names = (categories || []).map((c) => c.name).filter(Boolean);
+    return names.length > 0 ? names : FALLBACK_CATEGORIES;
+  }, [categories]);
+
   useEffect(() => {
     if (!userProfile?.uid) return undefined;
     const q = isAdmin
@@ -125,20 +160,21 @@ export default function BillingPage({
     });
   }, [isAdmin, userProfile?.uid]);
 
+  const anyModalOpen =
+    searchModalOpen ||
+    quickAddOpen ||
+    cameraOpen ||
+    cancelConfirmOpen ||
+    heldModalOpen ||
+    approvalModalOpen ||
+    Boolean(viewBillModal);
+
   const focusScanBox = useCallback(() => {
-    if (
-      searchModalOpen ||
-      cancelConfirmOpen ||
-      savedBill ||
-      heldModalOpen ||
-      approvalModalOpen
-    ) {
-      return;
-    }
+    if (anyModalOpen) return;
     requestAnimationFrame(() => {
       scanRef.current?.focus();
     });
-  }, [approvalModalOpen, cancelConfirmOpen, heldModalOpen, savedBill, searchModalOpen]);
+  }, [anyModalOpen]);
 
   useEffect(() => {
     try {
@@ -160,7 +196,6 @@ export default function BillingPage({
     focusScanBox();
   }, [focusScanBox]);
 
-  // Auto-fill customer name when existing mobile number is typed
   useEffect(() => {
     const clean = customerMobile.replace(/\D+/g, '');
     if (clean.length >= 10 && Array.isArray(customers)) {
@@ -190,124 +225,170 @@ export default function BillingPage({
   }, []);
 
   const addProductToCart = useCallback(
-    (product) => {
+    (product, qtyToAdd = 1, keepFocus = true) => {
       if (!product) return;
       const available = Number(product.stock || 0);
       if (available <= 0) {
         playErrorBeep(beepEnabled);
         showScanFeedback('error', `${product.name} is out of stock.`);
-        focusScanBox();
+        if (keepFocus) focusScanBox();
+        return;
+      }
+
+      const existingInCart = cart.find((item) => item.id === product.id);
+      const currentQty = existingInCart ? existingInCart.qty : 0;
+      if (currentQty + qtyToAdd > available) {
+        playErrorBeep(beepEnabled);
+        showScanFeedback('error', `Only ${available} in stock for ${product.name}.`);
+        if (keepFocus) focusScanBox();
         return;
       }
 
       setCart((prev) => {
         const existing = prev.find((item) => item.id === product.id);
         if (existing) {
-          if (existing.qty + 1 > available) {
-            playErrorBeep(beepEnabled);
-            showScanFeedback('error', `Only ${available} in stock for ${product.name}.`);
-            return prev;
-          }
-          playSuccessBeep(beepEnabled);
-          showScanFeedback('success', `${product.name} — Qty updated (${existing.qty + 1})`);
-          flashRow(product.id);
-          return prev.map((item) =>
-            item.id === product.id
-              ? {
-                  ...item,
-                  qty: item.qty + 1,
-                  stock: available,
-                  sellingPrice: Number(product.sellingPrice),
-                }
-              : item
-          );
-        }
-
-        playSuccessBeep(beepEnabled);
-        showScanFeedback('success', `${product.name} added`);
-        flashRow(product.id);
-        return [
-          ...prev,
-          {
-            id: product.id,
-            name: product.name,
-            size: product.size || '',
-            color: product.color || '',
-            barcode: product.barcode,
-            sellingPrice: Number(product.sellingPrice || 0),
-            gstPercent: Number(product.gstPercent || 0),
+          const updatedItem = {
+            ...existing,
+            qty: existing.qty + qtyToAdd,
             stock: available,
-            qty: 1,
-            discountType: 'amount',
-            discountValue: 0,
-          },
-        ];
+            sellingPrice: Number(product.sellingPrice),
+          };
+          const others = prev.filter((item) => item.id !== product.id);
+          return [updatedItem, ...others];
+        }
+        const newItem = {
+          id: product.id,
+          name: product.name,
+          category: product.category || '',
+          size: product.size || '',
+          color: product.color || '',
+          barcode: product.barcode,
+          sellingPrice: Number(product.sellingPrice || 0),
+          gstPercent: Number(product.gstPercent || 0),
+          stock: available,
+          qty: qtyToAdd,
+          discountType: 'amount',
+          discountValue: 0,
+          noBarcode: false,
+        };
+        return [newItem, ...prev];
       });
-      focusScanBox();
+
+      setUndoStack((prev) => [...prev.slice(-29), { id: product.id, qtyAdded: qtyToAdd }]);
+      playSuccessBeep(beepEnabled);
+      showScanFeedback(
+        'success',
+        existingInCart
+          ? `${product.name} — Qty updated (${currentQty + qtyToAdd})`
+          : qtyToAdd > 1
+          ? `${product.name} ×${qtyToAdd} added`
+          : `${product.name} added`
+      );
+      flashRow(product.id);
+      if (keepFocus) focusScanBox();
     },
-    [beepEnabled, flashRow, focusScanBox, showScanFeedback]
+    [beepEnabled, cart, flashRow, focusScanBox, showScanFeedback]
   );
 
-  function processScanCode(code, fromButtonClick = false) {
-    const cleanCode = code.trim();
-    if (!cleanCode) {
-      focusScanBox();
-      return;
-    }
-
-    // Duplicate scan debounce (300ms)
-    const now = Date.now();
-    if (
-      lastScanRef.current.code === cleanCode &&
-      now - lastScanRef.current.time < 300
-    ) {
-      setScanInput('');
-      return;
-    }
-
-    // Scanner velocity check when submitted via Enter (not button click / paste / fill)
-    const times = keyTimesRef.current;
-    const wasPasted = pastedRef.current;
-    keyTimesRef.current = [];
-    pastedRef.current = false;
-
-    if (!fromButtonClick && !wasPasted && times.length >= 4) {
-      let totalGap = 0;
-      for (let i = 1; i < times.length; i += 1) {
-        totalGap += times[i] - times[i - 1];
+  const handleUndoLastScan = useCallback(() => {
+    if (undoStack.length === 0) return;
+    const lastAction = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+    setCart((prev) => {
+      const target = prev.find((it) => it.id === lastAction.id);
+      if (!target) return prev;
+      if (target.qty <= lastAction.qtyAdded) {
+        return prev.filter((it) => it.id !== lastAction.id);
       }
-      const avgGap = totalGap / (times.length - 1);
-      if (avgGap > 120) {
-        // Ignore accidental slow manual typing on Enter; user can click Add or Search
-        setScanInput('');
-        showScanFeedback(
-          'error',
-          'Slow manual typing ignored. Use barcode scanner or click Add / Search by name.'
-        );
-        focusScanBox();
+      return prev.map((it) =>
+        it.id === lastAction.id ? { ...it, qty: it.qty - lastAction.qtyAdded } : it
+      );
+    });
+    showScanFeedback('success', 'Undid last scan.');
+    focusScanBox();
+  }, [focusScanBox, showScanFeedback, undoStack]);
+
+  const processScanCode = useCallback(
+    (rawCode, fromButtonClick = false, keepFocus = true) => {
+      let cleanCode = String(rawCode || '').trim();
+      if (!cleanCode) {
+        if (keepFocus) focusScanBox();
         return;
       }
-    }
 
-    lastScanRef.current = { code: cleanCode, time: now };
-    setScanInput('');
+      // Check multiplier format: "3*" alone sets pendingQty; "3*BARCODE" applies immediately
+      const multOnlyMatch = cleanCode.match(/^(\d+)\*$/);
+      if (multOnlyMatch) {
+        const mult = Math.max(1, Math.min(999, parseInt(multOnlyMatch[1], 10)));
+        setPendingQty(mult);
+        setScanInput('');
+        keyTimesRef.current = [];
+        pastedRef.current = false;
+        showScanFeedback('success', `Next scan will add ×${mult}`);
+        if (keepFocus) focusScanBox();
+        return;
+      }
 
-    const matched = products.find(
-      (p) => String(p.barcode || '').trim().toLowerCase() === cleanCode.toLowerCase()
-    );
-    if (!matched) {
-      playErrorBeep(beepEnabled);
-      showScanFeedback('error', 'Barcode not found. Search by name instead.');
-      focusScanBox();
-      return;
-    }
-    addProductToCart(matched);
-  }
+      let qtyToAdd = pendingQty;
+      const inlineMultMatch = cleanCode.match(/^(\d+)\*(.+)$/);
+      if (inlineMultMatch) {
+        qtyToAdd = Math.max(1, Math.min(999, parseInt(inlineMultMatch[1], 10)));
+        cleanCode = inlineMultMatch[2].trim();
+      }
+
+      // Duplicate scan debounce (300ms)
+      const now = Date.now();
+      if (
+        lastScanRef.current.code === cleanCode &&
+        now - lastScanRef.current.time < 300
+      ) {
+        setScanInput('');
+        return;
+      }
+
+      // Scanner velocity check when submitted via Enter (not button click / paste / camera)
+      const times = keyTimesRef.current;
+      const wasPasted = pastedRef.current;
+      keyTimesRef.current = [];
+      pastedRef.current = false;
+
+      if (!fromButtonClick && !wasPasted && times.length >= 4) {
+        let totalGap = 0;
+        for (let i = 1; i < times.length; i += 1) {
+          totalGap += times[i] - times[i - 1];
+        }
+        const avgGap = totalGap / (times.length - 1);
+        if (avgGap > 120) {
+          setScanInput('');
+          showScanFeedback(
+            'error',
+            'Slow manual typing ignored. Use barcode scanner or click Add / Search by name.'
+          );
+          if (keepFocus) focusScanBox();
+          return;
+        }
+      }
+
+      lastScanRef.current = { code: cleanCode, time: now };
+      setScanInput('');
+      setPendingQty(1);
+
+      const matched = products.find(
+        (p) => String(p.barcode || '').trim().toLowerCase() === cleanCode.toLowerCase()
+      );
+      if (!matched) {
+        playErrorBeep(beepEnabled);
+        showScanFeedback('error', 'Barcode not found. Search by name instead.');
+        if (keepFocus) focusScanBox();
+        return;
+      }
+      addProductToCart(matched, qtyToAdd, keepFocus);
+    },
+    [addProductToCart, beepEnabled, focusScanBox, pendingQty, products, showScanFeedback]
+  );
 
   function handleScanKeyDown(e) {
-    if (e.key === 'Enter') {
-      return;
-    }
+    if (e.key === 'Enter') return;
     if (e.key.length === 1) {
       keyTimesRef.current.push(Date.now());
       if (keyTimesRef.current.length > 40) {
@@ -318,13 +399,15 @@ export default function BillingPage({
 
   function handleScanSubmit(e) {
     e.preventDefault();
-    processScanCode(scanInput, false);
+    processScanCode(scanInput, false, true);
   }
 
   function updateItemQty(productId, nextQtyRaw) {
-    const prod = products.find((p) => p.id === productId);
-    const maxStock = prod ? Number(prod.stock || 0) : 9999;
-    const nextQty = Math.max(1, Math.min(Number(nextQtyRaw || 1), maxStock));
+    const itemInCart = cart.find((c) => c.id === productId);
+    const maxStock = itemInCart?.noBarcode
+      ? 9999
+      : products.find((p) => p.id === productId)?.stock ?? 9999;
+    const nextQty = Math.max(1, Math.min(Number(nextQtyRaw || 1), Number(maxStock)));
     setCart((prev) =>
       prev.map((item) => (item.id === productId ? { ...item, qty: nextQty } : item))
     );
@@ -340,6 +423,42 @@ export default function BillingPage({
   function removeItem(productId) {
     setCart((prev) => prev.filter((item) => item.id !== productId));
     focusScanBox();
+  }
+
+  function handleQuickAddSubmit(e) {
+    e.preventDefault();
+    const priceNum = round2(Number(quickPrice || 0));
+    const qtyNum = Math.max(1, Math.floor(Number(quickQty || 1)));
+    if (priceNum <= 0) return;
+
+    const itemId = `manual-${Date.now()}`;
+    const displayName = quickName.trim() || `${quickCategory} (No barcode)`;
+    const newItem = {
+      id: itemId,
+      name: displayName,
+      category: quickCategory,
+      size: '',
+      color: '',
+      barcode: '',
+      sellingPrice: priceNum,
+      gstPercent: defaultGstPercent,
+      stock: 9999,
+      qty: qtyNum,
+      discountType: 'amount',
+      discountValue: 0,
+      noBarcode: true,
+    };
+
+    setCart((prev) => [newItem, ...prev]);
+    setUndoStack((prev) => [...prev.slice(-29), { id: itemId, qtyAdded: qtyNum }]);
+    playSuccessBeep(beepEnabled);
+    showScanFeedback('success', `${displayName} added`);
+    flashRow(itemId);
+    setQuickName('');
+    setQuickPrice('');
+    setQuickQty('1');
+    setQuickAddOpen(false);
+    requestAnimationFrame(() => scanRef.current?.focus());
   }
 
   const totals = useMemo(
@@ -360,6 +479,14 @@ export default function BillingPage({
     !splitMode && paymentMode === 'Cash' && amountReceived !== ''
       ? Math.max(0, cashReceivedNum - totals.total)
       : 0;
+
+  function showSavedToast(bill) {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setSavedToastBill(bill);
+    toastTimerRef.current = setTimeout(() => {
+      setSavedToastBill(null);
+    }, 3000);
+  }
 
   const submitBillToServer = useCallback(
     async (adminApproval = null) => {
@@ -387,6 +514,15 @@ export default function BillingPage({
             qty: item.qty,
             discountType: item.discountType || 'amount',
             discountValue: Number(item.discountValue || 0),
+            ...(item.noBarcode
+              ? {
+                  noBarcode: true,
+                  name: item.name,
+                  category: item.category || 'Other Accessories',
+                  price: Number(item.sellingPrice || 0),
+                  gstPercent: Number(item.gstPercent || 0),
+                }
+              : {}),
           })),
           discountType,
           discountValue: Number(discountValue || 0),
@@ -400,17 +536,35 @@ export default function BillingPage({
 
         const response = await callBackend('create_bill', payload);
         const created = response.data;
-        setSavedBill(created);
+
+        let shouldAutoPrint = true;
+        try {
+          const ap = localStorage.getItem(AUTO_PRINT_STORAGE_KEY);
+          if (ap !== null) shouldAutoPrint = ap === 'true';
+        } catch {
+          // ignore
+        }
+        if (shouldAutoPrint) {
+          onPrintReceipt?.(created);
+        }
+
+        // Automatically start a fresh empty bill and focus scan box
         setCart([]);
+        setUndoStack([]);
+        setPendingQty(1);
         setDiscountValue('');
         setAmountReceived('');
+        setPaymentMode('Cash');
         setCustomerMobile('');
         setCustomerName('');
+        setShowCustomerFields(false);
         setSplitMode(false);
         setApprovalModalOpen(false);
         setApprovalPin('');
         setApprovalPassword('');
-        onPrintReceipt?.(created);
+
+        showSavedToast(created);
+        requestAnimationFrame(() => scanRef.current?.focus());
       } catch (err) {
         const msg = err?.message || 'Could not save the bill. Please check stock and try again.';
         setSaveError(msg);
@@ -530,6 +684,7 @@ export default function BillingPage({
         items: cart.map((it) => ({
           id: it.id,
           name: it.name,
+          category: it.category || '',
           size: it.size || '',
           color: it.color || '',
           barcode: it.barcode || '',
@@ -538,6 +693,7 @@ export default function BillingPage({
           qty: Number(it.qty || 1),
           discountType: it.discountType || 'amount',
           discountValue: Number(it.discountValue || 0),
+          noBarcode: Boolean(it.noBarcode),
         })),
         customerName: customerName.trim(),
         customerMobile: customerMobile.replace(/\D+/g, ''),
@@ -548,9 +704,11 @@ export default function BillingPage({
         updatedAt: serverTimestamp(),
       });
       setCart([]);
+      setUndoStack([]);
       setDiscountValue('');
       setCustomerMobile('');
       setCustomerName('');
+      setShowCustomerFields(false);
       showScanFeedback('success', 'Bill put on hold. You can resume it anytime.');
       focusScanBox();
     } catch (err) {
@@ -560,6 +718,9 @@ export default function BillingPage({
 
   async function handleResumeHeldBill(held) {
     const refreshedItems = (held.items || []).map((item) => {
+      if (item.noBarcode) {
+        return { ...item, stock: 9999 };
+      }
       const live = products.find((p) => p.id === item.id);
       return {
         ...item,
@@ -568,8 +729,10 @@ export default function BillingPage({
       };
     });
     setCart(refreshedItems);
+    setUndoStack([]);
     setCustomerName(held.customerName || '');
     setCustomerMobile(held.customerMobile || '');
+    setShowCustomerFields(Boolean(held.customerName || held.customerMobile));
     setDiscountType(held.discountType || 'amount');
     setDiscountValue(held.discountValue ? String(held.discountValue) : '');
     await deleteDoc(doc(db, 'heldBills', held.id));
@@ -578,6 +741,7 @@ export default function BillingPage({
     requestAnimationFrame(() => scanRef.current?.focus());
   }
 
+  // Keyboard shortcuts: F2 focus scan, F9 save & print, Ctrl+Z undo last scan
   useEffect(() => {
     function onKeyDown(e) {
       if (e.key === 'F2') {
@@ -586,14 +750,23 @@ export default function BillingPage({
         scanRef.current?.focus();
       } else if (e.key === 'F9') {
         e.preventDefault();
-        if (!saving && !savedBill && cart.length > 0) {
+        if (!saving && cart.length > 0) {
           handleSaveAndPrint();
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        const activeTag = document.activeElement?.tagName?.toLowerCase();
+        const isScanInput = document.activeElement === scanRef.current;
+        if (isScanInput || (activeTag !== 'input' && activeTag !== 'textarea')) {
+          if (undoStack.length > 0) {
+            e.preventDefault();
+            handleUndoLastScan();
+          }
         }
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [cart.length, handleSaveAndPrint, savedBill, saving]);
+  }, [cart.length, handleSaveAndPrint, handleUndoLastScan, saving, undoStack.length]);
 
   const filteredSearchProducts = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -609,14 +782,6 @@ export default function BillingPage({
       .slice(0, 30);
   }, [products, searchTerm]);
 
-  function startNewBill() {
-    setSavedBill(null);
-    setSaveError('');
-    setScanState('idle');
-    setScanMessage('');
-    requestAnimationFrame(() => scanRef.current?.focus());
-  }
-
   return (
     <div className="billing-page-wrap">
       <div className="page-header">
@@ -626,12 +791,35 @@ export default function BillingPage({
             Scan item barcodes
             <span className="hide-on-mobile">
               {' '}
-              • <strong>F2</strong> scan, <strong>F9</strong> save & print
+              • <strong>F2</strong> scan, <strong>F9</strong> save & print, <strong>Ctrl+Z</strong> undo
             </span>{' '}
             • {pricesIncludeGst ? 'MRP incl. GST' : 'Excl. GST'}
           </p>
         </div>
-        <div className="header-actions billing-actions-row">
+        <div className="header-actions billing-actions-row cols-5">
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => setCameraOpen(true)}
+          >
+            <CameraIcon size={18} />
+            <span className="hide-on-mobile">Scan with camera</span>
+            <span className="mobile-only-inline">Camera</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => {
+              setQuickCategory(categoryOptions[0] || 'Shoes');
+              setQuickName('');
+              setQuickPrice('');
+              setQuickQty('1');
+              setQuickAddOpen(true);
+            }}
+          >
+            <PlusIcon size={18} />
+            <span>Quick add</span>
+          </button>
           <button
             type="button"
             className="btn btn-outline"
@@ -668,6 +856,39 @@ export default function BillingPage({
         </div>
       </div>
 
+      {/* 3-second "Bill saved" toast with Reprint + View bill */}
+      {savedToastBill && (
+        <div className="saved-bill-toast" role="status">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <CheckCircleIcon size={20} />
+            <span>
+              Bill #{savedToastBill.billNumber} saved ({formatINR(savedToastBill.total)})
+            </span>
+          </span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline"
+              onClick={() => onPrintReceipt?.(savedToastBill)}
+            >
+              <PrinterIcon size={15} />
+              <span>Reprint</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => {
+                if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+                setViewBillModal(savedToastBill);
+                setSavedToastBill(null);
+              }}
+            >
+              View bill
+            </button>
+          </div>
+        </div>
+      )}
+
       {saveError && (
         <div className="alert-banner alert-error" role="alert">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
@@ -702,7 +923,11 @@ export default function BillingPage({
                 ref={scanRef}
                 type="text"
                 className="scan-input"
-                placeholder="Scan item barcode"
+                placeholder={
+                  pendingQty > 1
+                    ? `Scan barcode to add ×${pendingQty}`
+                    : 'Scan item barcode (or type 3* then scan)'
+                }
                 aria-label="Scan item barcode"
                 value={scanInput}
                 onChange={(e) => setScanInput(e.target.value)}
@@ -715,11 +940,29 @@ export default function BillingPage({
               <button
                 type="button"
                 className="btn btn-primary btn-lg scan-add-btn"
-                onClick={() => processScanCode(scanInput, true)}
+                onClick={() => processScanCode(scanInput, true, true)}
               >
                 Add
               </button>
             </div>
+
+            {pendingQty > 1 && (
+              <div className="scan-feedback">
+                <span className="badge badge-info">
+                  Next scan multiplier: ×{pendingQty}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline"
+                  onClick={() => {
+                    setPendingQty(1);
+                    focusScanBox();
+                  }}
+                >
+                  Reset ×1
+                </button>
+              </div>
+            )}
 
             {scanState !== 'idle' && scanMessage && (
               <div className="scan-feedback">
@@ -770,23 +1013,35 @@ export default function BillingPage({
                 <CartIcon size={20} />
                 <span>Current Bill Items ({cart.reduce((s, i) => s + i.qty, 0)})</span>
               </span>
-              {cart.length > 0 && (
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button type="button" className="btn btn-sm btn-outline" onClick={handleHoldBill}>
-                    <PauseIcon size={15} />
-                    <span>Hold bill</span>
-                  </button>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {undoStack.length > 0 && (
                   <button
                     type="button"
-                    className="btn btn-sm btn-ghost"
-                    style={{ color: 'var(--color-error)' }}
-                    onClick={() => setCancelConfirmOpen(true)}
+                    className="btn btn-sm btn-outline"
+                    onClick={handleUndoLastScan}
                   >
-                    <TrashIcon size={16} />
-                    <span>Clear cart</span>
+                    <UndoIcon size={15} />
+                    <span>Undo last scan</span>
                   </button>
-                </div>
-              )}
+                )}
+                {cart.length > 0 && (
+                  <>
+                    <button type="button" className="btn btn-sm btn-outline" onClick={handleHoldBill}>
+                      <PauseIcon size={15} />
+                      <span>Hold bill</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      style={{ color: 'var(--color-error)' }}
+                      onClick={() => setCancelConfirmOpen(true)}
+                    >
+                      <TrashIcon size={16} />
+                      <span>Clear</span>
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
 
             {cart.length === 0 ? (
@@ -796,7 +1051,7 @@ export default function BillingPage({
                 </div>
                 <div className="empty-state-title">Cart is empty. Scan an item to begin.</div>
                 <p style={{ margin: 0, fontSize: '0.92rem' }}>
-                  Point the barcode scanner at a product sticker or click &ldquo;Search by name&rdquo;.
+                  Scan a barcode, use &ldquo;Scan with camera&rdquo;, or tap &ldquo;Quick add&rdquo; for items without a barcode.
                 </p>
               </div>
             ) : (
@@ -828,10 +1083,18 @@ export default function BillingPage({
                             className={highlightedId === item.id ? 'row-highlight' : ''}
                           >
                             <td>
-                              <div style={{ fontWeight: 600 }}>{item.name}</div>
+                              <div style={{ fontWeight: 600 }}>
+                                {item.name}{' '}
+                                {item.noBarcode && (
+                                  <span className="badge badge-info" style={{ fontSize: '0.72rem' }}>
+                                    No barcode
+                                  </span>
+                                )}
+                              </div>
                               <div style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
                                 {item.size ? `Size: ${item.size} • ` : ''}
-                                GST {item.gstPercent}% • Stock: {item.stock}
+                                GST {item.gstPercent}%
+                                {!item.noBarcode ? ` • Stock: ${item.stock}` : ` • ${item.category}`}
                               </div>
                             </td>
                             <td>
@@ -850,7 +1113,7 @@ export default function BillingPage({
                                 <input
                                   type="number"
                                   min={1}
-                                  max={item.stock}
+                                  max={item.noBarcode ? 9999 : item.stock}
                                   className="qty-input"
                                   value={item.qty}
                                   onChange={(e) => updateItemQty(item.id, e.target.value)}
@@ -859,7 +1122,7 @@ export default function BillingPage({
                                   type="button"
                                   className="qty-btn"
                                   onClick={() => updateItemQty(item.id, item.qty + 1)}
-                                  disabled={item.qty >= item.stock}
+                                  disabled={!item.noBarcode && item.qty >= item.stock}
                                 >
                                   +
                                 </button>
@@ -901,6 +1164,7 @@ export default function BillingPage({
                                 type="button"
                                 className="btn btn-sm btn-ghost"
                                 style={{ color: 'var(--color-error)' }}
+                                aria-label={`Remove ${item.name}`}
                                 onClick={() => removeItem(item.id)}
                               >
                                 <TrashIcon size={18} />
@@ -930,10 +1194,18 @@ export default function BillingPage({
                       >
                         <div className="mobile-cart-top">
                           <div style={{ minWidth: 0 }}>
-                            <div style={{ fontWeight: 600, fontSize: '0.96rem' }}>{item.name}</div>
+                            <div style={{ fontWeight: 600, fontSize: '0.96rem' }}>
+                              {item.name}{' '}
+                              {item.noBarcode && (
+                                <span className="badge badge-info" style={{ fontSize: '0.7rem' }}>
+                                  No barcode
+                                </span>
+                              )}
+                            </div>
                             <div style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)' }}>
                               {item.size ? `Size: ${item.size} • ` : ''}
-                              GST {item.gstPercent}% • Stock: {item.stock}
+                              GST {item.gstPercent}%
+                              {!item.noBarcode ? ` • Stock: ${item.stock}` : ''}
                             </div>
                           </div>
                           <button
@@ -963,7 +1235,7 @@ export default function BillingPage({
                             <input
                               type="number"
                               min={1}
-                              max={item.stock}
+                              max={item.noBarcode ? 9999 : item.stock}
                               className="qty-input"
                               value={item.qty}
                               onChange={(e) => updateItemQty(item.id, e.target.value)}
@@ -972,7 +1244,7 @@ export default function BillingPage({
                               type="button"
                               className="qty-btn"
                               onClick={() => updateItemQty(item.id, item.qty + 1)}
-                              disabled={item.qty >= item.stock}
+                              disabled={!item.noBarcode && item.qty >= item.stock}
                             >
                               +
                             </button>
@@ -993,43 +1265,53 @@ export default function BillingPage({
           </div>
         </div>
 
-        {/* Right side: Customer, Totals, Split/Single Payment, Save & Print */}
+        {/* Right side: Collapsed Optional Customer, Totals, Cash Quick Buttons, Save & Print */}
         <div className="card billing-summary-card">
-          <h2 style={{ margin: '0 0 12px', fontSize: '1.15rem', fontWeight: 700 }}>
-            Bill Summary
-          </h2>
-
-          {/* Optional Customer */}
-          <div className="form-grid" style={{ gap: 10, marginBottom: 12 }}>
-            <div className="field">
-              <label className="field-label" htmlFor="cust-mobile" style={{ fontSize: '0.84rem' }}>
-                Customer Mobile (optional)
-              </label>
-              <input
-                id="cust-mobile"
-                type="tel"
-                className="input"
-                style={{ minHeight: 40 }}
-                placeholder="10-digit mobile"
-                value={customerMobile}
-                onChange={(e) => setCustomerMobile(e.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label className="field-label" htmlFor="cust-name" style={{ fontSize: '0.84rem' }}>
-                Customer Name (optional)
-              </label>
-              <input
-                id="cust-name"
-                type="text"
-                className="input"
-                style={{ minHeight: 40 }}
-                placeholder="Walk-in"
-                value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
-              />
-            </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+            <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 700 }}>
+              Bill Summary
+            </h2>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline"
+              onClick={() => setShowCustomerFields((v) => !v)}
+            >
+              {showCustomerFields ? 'Hide customer' : '+ Add customer'}
+            </button>
           </div>
+
+          {showCustomerFields && (
+            <div className="form-grid" style={{ gap: 10, marginBottom: 12 }}>
+              <div className="field">
+                <label className="field-label" htmlFor="cust-mobile" style={{ fontSize: '0.84rem' }}>
+                  Customer Mobile
+                </label>
+                <input
+                  id="cust-mobile"
+                  type="tel"
+                  className="input"
+                  style={{ minHeight: 40 }}
+                  placeholder="10-digit mobile"
+                  value={customerMobile}
+                  onChange={(e) => setCustomerMobile(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor="cust-name" style={{ fontSize: '0.84rem' }}>
+                  Customer Name
+                </label>
+                <input
+                  id="cust-name"
+                  type="text"
+                  className="input"
+                  style={{ minHeight: 40 }}
+                  placeholder="Walk-in"
+                  value={customerName}
+                  onChange={(e) => setCustomerName(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
 
           <div className="summary-row">
             <span style={{ color: 'var(--color-text-secondary)' }}>Taxable Subtotal</span>
@@ -1098,7 +1380,6 @@ export default function BillingPage({
             <span className="grand-total-value">{formatINR(totals.total)}</span>
           </div>
 
-          {/* Payment Mode: Single vs Split */}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span className="field-label">Payment Mode</span>
             <button
@@ -1129,7 +1410,10 @@ export default function BillingPage({
                     key={mode}
                     type="button"
                     className={`payment-pill ${paymentMode === mode ? 'selected' : ''}`}
-                    onClick={() => setPaymentMode(mode)}
+                    onClick={() => {
+                      setPaymentMode(mode);
+                      focusScanBox();
+                    }}
                   >
                     <RupeeIcon size={16} />
                     <span>{mode}</span>
@@ -1147,9 +1431,24 @@ export default function BillingPage({
                   }}
                 >
                   <div className="field">
-                    <label className="field-label" htmlFor="cash-received">
-                      Cash Received (₹)
-                    </label>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <label className="field-label" htmlFor="cash-received">
+                        Amount received (₹)
+                      </label>
+                      {amountReceived !== '' && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          style={{ minHeight: 28, padding: '0 8px' }}
+                          onClick={() => {
+                            setAmountReceived('');
+                            focusScanBox();
+                          }}
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
                     <input
                       id="cash-received"
                       type="number"
@@ -1161,40 +1460,56 @@ export default function BillingPage({
                       onChange={(e) => setAmountReceived(e.target.value)}
                     />
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-                      {[Math.ceil(totals.total), 500, 1000, 2000]
-                        .filter((v, idx, arr) => v > 0 && arr.indexOf(v) === idx)
-                        .map((quickAmt) => (
-                          <button
-                            key={quickAmt}
-                            type="button"
-                            className="btn btn-sm btn-outline"
-                            onClick={() => setAmountReceived(String(quickAmt))}
-                          >
-                            ₹{quickAmt}
-                          </button>
-                        ))}
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline"
+                        onClick={() => {
+                          setAmountReceived(String(round2(totals.total)));
+                          focusScanBox();
+                        }}
+                      >
+                        Exact
+                      </button>
+                      {[100, 200, 500, 2000].map((note) => (
+                        <button
+                          key={note}
+                          type="button"
+                          className="btn btn-sm btn-outline"
+                          onClick={() => {
+                            const nextVal = round2(Number(amountReceived || 0) + note);
+                            setAmountReceived(String(nextVal));
+                            focusScanBox();
+                          }}
+                        >
+                          +₹{note}
+                        </button>
+                      ))}
                     </div>
                   </div>
                   {amountReceived !== '' && (
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        marginTop: 10,
-                        fontSize: '1.05rem',
-                        fontWeight: 700,
-                        color:
-                          cashReceivedNum + 0.01 < totals.total
-                            ? 'var(--color-error)'
-                            : 'var(--color-success)',
-                      }}
-                    >
-                      <span>
+                    <div className="cash-change-highlight">
+                      <span
+                        style={{
+                          fontWeight: 700,
+                          color:
+                            cashReceivedNum + 0.01 < totals.total
+                              ? 'var(--color-error)'
+                              : 'var(--color-success)',
+                        }}
+                      >
                         {cashReceivedNum + 0.01 < totals.total
                           ? 'Short Amount'
-                          : 'Change to Return'}
+                          : 'Change to return'}
                       </span>
-                      <span>
+                      <span
+                        className="cash-change-amount"
+                        style={{
+                          color:
+                            cashReceivedNum + 0.01 < totals.total
+                              ? 'var(--color-error)'
+                              : 'var(--color-success)',
+                        }}
+                      >
                         {cashReceivedNum + 0.01 < totals.total
                           ? formatINR(totals.total - cashReceivedNum)
                           : formatINR(changeToReturn)}
@@ -1298,6 +1613,118 @@ export default function BillingPage({
         </div>
       </div>
 
+      {/* Quick Add (Manual item without barcode) */}
+      {quickAddOpen && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Quick add item">
+          <div className="modal-card" style={{ maxWidth: 520 }}>
+            <div className="modal-header">
+              <h2 className="modal-title">Quick Add Item (No Barcode)</h2>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline"
+                onClick={() => {
+                  setQuickAddOpen(false);
+                  requestAnimationFrame(() => scanRef.current?.focus());
+                }}
+              >
+                Close
+              </button>
+            </div>
+            <form onSubmit={handleQuickAddSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div className="field">
+                <span className="field-label">Category</span>
+                <div className="chip-group">
+                  {categoryOptions.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      className={`chip ${quickCategory === cat ? 'selected' : ''}`}
+                      onClick={() => setQuickCategory(cat)}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="field">
+                <label className="field-label" htmlFor="qa-name">
+                  Item Name (optional)
+                </label>
+                <input
+                  id="qa-name"
+                  className="input"
+                  placeholder={`${quickCategory} (No barcode)`}
+                  value={quickName}
+                  onChange={(e) => setQuickName(e.target.value)}
+                />
+              </div>
+
+              <div className="form-grid">
+                <div className="field">
+                  <label className="field-label" htmlFor="qa-price">
+                    Price (₹) *
+                  </label>
+                  <input
+                    id="qa-price"
+                    type="number"
+                    min="1"
+                    step="any"
+                    className="input"
+                    placeholder="e.g. 250"
+                    value={quickPrice}
+                    onChange={(e) => setQuickPrice(e.target.value)}
+                    autoFocus
+                    required
+                  />
+                </div>
+                <div className="field">
+                  <label className="field-label" htmlFor="qa-qty">
+                    Qty
+                  </label>
+                  <input
+                    id="qa-qty"
+                    type="number"
+                    min="1"
+                    className="input"
+                    value={quickQty}
+                    onChange={(e) => setQuickQty(e.target.value)}
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => {
+                    setQuickAddOpen(false);
+                    requestAnimationFrame(() => scanRef.current?.focus());
+                  }}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary btn-lg">
+                  <PlusIcon size={18} />
+                  <span>Add to Bill</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Phone Camera Barcode Scanner */}
+      <CameraScannerModal
+        open={cameraOpen}
+        onScan={(code) => processScanCode(code, true, false)}
+        onClose={() => {
+          setCameraOpen(false);
+          requestAnimationFrame(() => scanRef.current?.focus());
+        }}
+      />
+
       {/* Search by Name Modal */}
       {searchModalOpen && (
         <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Search product by name">
@@ -1363,7 +1790,8 @@ export default function BillingPage({
                             className="btn btn-sm btn-primary"
                             disabled={p.stock <= 0}
                             onClick={() => {
-                              addProductToCart(p);
+                              addProductToCart(p, pendingQty, true);
+                              setPendingQty(1);
                               setSearchModalOpen(false);
                             }}
                           >
@@ -1547,6 +1975,8 @@ export default function BillingPage({
         cancelLabel="Keep billing"
         onConfirm={() => {
           setCart([]);
+          setUndoStack([]);
+          setPendingQty(1);
           setDiscountValue('');
           setAmountReceived('');
           setCancelConfirmOpen(false);
@@ -1558,37 +1988,46 @@ export default function BillingPage({
         }}
       />
 
-      {/* Saved Bill Confirmation + Print Option */}
-      {savedBill && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Bill saved">
+      {/* View Bill Modal (from 3-sec saved toast) */}
+      {viewBillModal && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="View saved bill">
           <div className="modal-card" style={{ maxWidth: 480 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 14 }}>
-              <span className="badge badge-success" style={{ padding: 10 }}>
-                <CheckCircleIcon size={24} />
-              </span>
-              <div>
-                <h2 className="modal-title">Bill saved — {savedBill.billNumber}</h2>
-                <p style={{ margin: '2px 0 0', color: 'var(--color-text-secondary)' }}>
-                  Total: <strong>{formatINR(savedBill.total)}</strong> • {savedBill.paymentMode}
-                </p>
-              </div>
+            <div className="modal-header">
+              <h2 className="modal-title">Bill #{viewBillModal.billNumber}</h2>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline"
+                onClick={() => {
+                  setViewBillModal(null);
+                  requestAnimationFrame(() => scanRef.current?.focus());
+                }}
+              >
+                Close
+              </button>
             </div>
 
-            <div style={{ maxHeight: 340, overflowY: 'auto', padding: 8, background: 'var(--color-bg)', borderRadius: 8 }}>
-              <Receipt80mm bill={savedBill} settings={settings} />
+            <div style={{ maxHeight: 380, overflowY: 'auto', padding: 8, background: 'var(--color-bg)', borderRadius: 8 }}>
+              <Receipt80mm bill={viewBillModal} settings={settings} />
             </div>
 
             <div className="modal-actions" style={{ justifyContent: 'space-between' }}>
               <button
                 type="button"
                 className="btn btn-outline"
-                onClick={() => onPrintReceipt?.(savedBill)}
+                onClick={() => onPrintReceipt?.(viewBillModal)}
               >
                 <PrinterIcon size={18} />
-                <span>Print receipt</span>
+                <span>Reprint</span>
               </button>
-              <button type="button" className="btn btn-primary btn-lg" onClick={startNewBill}>
-                Start new bill
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  setViewBillModal(null);
+                  requestAnimationFrame(() => scanRef.current?.focus());
+                }}
+              >
+                Back to Billing
               </button>
             </div>
           </div>
@@ -1608,7 +2047,7 @@ export default function BillingPage({
           onClick={handleSaveAndPrint}
         >
           <PrinterIcon size={18} />
-          <span>{saving ? 'Saving...' : 'Save & print bill'}</span>
+          <span>{saving ? 'Saving...' : 'Save and print bill'}</span>
         </button>
       </div>
     </div>

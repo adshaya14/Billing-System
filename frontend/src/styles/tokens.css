@@ -1507,6 +1507,76 @@ button {
   }
 }
 
+/* Category Chips, Camera Scanner & Saved Toast */
+.chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chip {
+  min-height: 40px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-size: 0.88rem;
+  font-weight: 600;
+  transition: all var(--transition);
+}
+
+.chip.selected {
+  background: var(--color-primary);
+  color: #ffffff;
+  border-color: var(--color-primary);
+}
+
+.camera-reader-box {
+  width: 100%;
+  min-height: 260px;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: #111111;
+}
+
+.saved-bill-toast {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: var(--radius-sm);
+  background: var(--color-success-soft);
+  border: 1px solid #B7DFC3;
+  color: var(--color-success);
+  font-weight: 600;
+  margin-bottom: 14px;
+}
+
+.cash-change-highlight {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+}
+
+.cash-change-amount {
+  font-size: 1.45rem;
+  font-weight: 800;
+}
+
+@media (max-width: 768px) {
+  .billing-actions-row.cols-5 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 /* Reduced Motion */
 @media (prefers-reduced-motion: reduce) {
   *,

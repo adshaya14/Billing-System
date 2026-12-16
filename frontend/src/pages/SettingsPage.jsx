@@ -20,6 +20,14 @@ export default function SettingsPage({ settings, products, bills, customers, use
     defaultBeepEnabled: true,
   });
   const [adminPin, setAdminPin] = useState('');
+  const [autoPrintAfterSave, setAutoPrintAfterSave] = useState(() => {
+    try {
+      const val = localStorage.getItem('stepstyle_pos_auto_print_v1');
+      return val === null ? true : val === 'true';
+    } catch {
+      return true;
+    }
+  });
   const [ownerPassword, setOwnerPassword] = useState('');
   const [cashierPassword, setCashierPassword] = useState('');
   const [savingPasswords, setSavingPasswords] = useState(false);
@@ -88,6 +96,12 @@ export default function SettingsPage({ settings, products, bills, customers, use
         },
         { merge: true }
       );
+
+      try {
+        localStorage.setItem('stepstyle_pos_auto_print_v1', String(autoPrintAfterSave));
+      } catch {
+        // ignore
+      }
 
       setNotice('Shop settings, GST rules, and approval PIN saved.');
     } catch (err) {
@@ -329,6 +343,16 @@ export default function SettingsPage({ settings, products, bills, customers, use
                 style={{ width: 20, height: 20 }}
               />
               <span>Enable scanner beep sound by default</span>
+            </label>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 10, fontWeight: 600, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={autoPrintAfterSave}
+                onChange={(e) => setAutoPrintAfterSave(e.target.checked)}
+                style={{ width: 20, height: 20 }}
+              />
+              <span>Auto print after save</span>
             </label>
 
             <div className="field">
