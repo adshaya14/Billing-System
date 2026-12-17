@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import {
   collection,
@@ -7,8 +7,11 @@ import {
   onSnapshot,
   orderBy,
   query,
+  serverTimestamp,
+  updateDoc,
 } from 'firebase/firestore';
 import { auth, db } from './firebase';
+import { BRAND } from './config/brand';
 import { formatINR } from './utils/format';
 import Sidebar from './components/Sidebar';
 import Receipt80mm from './components/Receipt80mm';
@@ -45,6 +48,7 @@ export default function App() {
 
   // Global print job: receipt | return | labels | day-summary | reorder
   const [printJob, setPrintJob] = useState(null);
+  const lastLoginUidRef = useRef('');
 
   useEffect(() => {
     const goOnline = () => setIsOnline(true);
@@ -65,17 +69,24 @@ export default function App() {
         unsubProfile = null;
       }
       setFirebaseUser(user);
-      setAuthError('');
 
       if (!user) {
+        lastLoginUidRef.current = '';
         setUserProfile(null);
         setAuthReady(true);
         return;
       }
 
+      setAuthError('');
+
       unsubProfile = onSnapshot(
         doc(db, 'users', user.uid),
+        { includeMetadataChanges: true },
         (snap) => {
+          // On initial login while online, wait for server-confirmed status so cached active:true cannot bypass deactivation
+          if (snap.metadata.fromCache && navigator.onLine && lastLoginUidRef.current !== user.uid) {
+            return;
+          }
           if (!snap.exists()) {
             setAuthError('Your account is not registered as shop staff. Contact the shop owner.');
             setUserProfile(null);
@@ -83,11 +94,17 @@ export default function App() {
           } else {
             const data = snap.data();
             if (data.active === false) {
-              setAuthError('Your staff account is deactivated. Contact the shop owner.');
+              setAuthError('This account is deactivated. Please contact the owner.');
               setUserProfile(null);
               signOut(auth);
             } else {
               setUserProfile({ id: snap.id, uid: user.uid, ...data });
+              if (lastLoginUidRef.current !== user.uid) {
+                lastLoginUidRef.current = user.uid;
+                updateDoc(doc(db, 'users', user.uid), {
+                  lastLoginAt: serverTimestamp(),
+                }).catch(() => {});
+              }
             }
           }
           setAuthReady(true);
@@ -147,13 +164,24 @@ export default function App() {
     };
   }, [userProfile]);
 
-  // Cashier sees only: Billing, Returns, Bills
-  const isAdmin = userProfile?.role === 'admin';
+  // Role capabilities:
+  // admin: all pages
+  // manager: billing, returns, bills, products, stock, labels, customers, reports
+  // cashier: billing, returns, bills
+  const role = userProfile?.role || 'cashier';
+  const isAdmin = role === 'admin';
+  const canManageInventory = role === 'admin' || role === 'manager';
+
   useEffect(() => {
-    if (userProfile && !isAdmin && !['billing', 'returns', 'bills'].includes(activePage)) {
+    if (!userProfile) return;
+    if (isAdmin) return;
+    const allowed = canManageInventory
+      ? ['billing', 'returns', 'bills', 'products', 'stock', 'labels', 'customers', 'reports']
+      : ['billing', 'returns', 'bills'];
+    if (!allowed.includes(activePage)) {
       setActivePage('billing');
     }
-  }, [activePage, isAdmin, userProfile]);
+  }, [activePage, canManageInventory, isAdmin, userProfile]);
 
   const lowStockCount = useMemo(
     () => products.filter((p) => Number(p.stock || 0) <= Number(p.lowStockLevel || 5)).length,
@@ -217,8 +245,15 @@ export default function App() {
           gap: 12,
         }}
       >
+        <img
+          src={BRAND.logos.icon}
+          alt={BRAND.name}
+          style={{ width: 48, height: 48, objectFit: 'contain' }}
+        />
         <div className="spinner" />
-        <span style={{ color: 'var(--color-text-secondary)' }}>Loading StepStyle POS...</span>
+        <span style={{ color: 'var(--color-text-secondary)', fontWeight: 600 }}>
+          Loading {BRAND.name}...
+        </span>
       </div>
     );
   }
@@ -237,7 +272,10 @@ export default function App() {
           shopName={settings?.shopName}
           isOnline={isOnline}
           lowStockCount={lowStockCount}
-          onLogout={() => signOut(auth)}
+          onLogout={() => {
+            setActivePage('billing');
+            signOut(auth);
+          }}
         />
 
         <main className="main-area">
@@ -256,10 +294,11 @@ export default function App() {
             <ReturnsPage
               bills={bills}
               settings={settings}
+              userProfile={userProfile}
               onPrintReturn={handlePrintReturn}
             />
           )}
-          {activePage === 'products' && isAdmin && (
+          {activePage === 'products' && canManageInventory && (
             <ProductsPage
               products={products}
               categories={categories}
@@ -268,13 +307,14 @@ export default function App() {
               onReprintSticker={handleReprintSticker}
             />
           )}
-          {activePage === 'stock' && isAdmin && (
+          {activePage === 'stock' && canManageInventory && (
             <StockInPage
               products={products}
+              userProfile={userProfile}
               onPrintReorderList={handlePrintReorderList}
             />
           )}
-          {activePage === 'labels' && isAdmin && (
+          {activePage === 'labels' && canManageInventory && (
             <BarcodeLabelsPage
               products={products}
               settings={settings}
@@ -288,13 +328,15 @@ export default function App() {
               bills={bills}
               settings={settings}
               isAdmin={isAdmin}
+              canCancel={canManageInventory}
+              userProfile={userProfile}
               onPrintReceipt={handlePrintReceipt}
             />
           )}
-          {activePage === 'customers' && isAdmin && (
+          {activePage === 'customers' && canManageInventory && (
             <CustomersPage bills={bills} onPrintReceipt={handlePrintReceipt} />
           )}
-          {activePage === 'reports' && isAdmin && (
+          {activePage === 'reports' && canManageInventory && (
             <DashboardPage
               bills={bills}
               products={products}
@@ -304,7 +346,7 @@ export default function App() {
             />
           )}
           {activePage === 'users' && isAdmin && (
-            <UsersPage currentUid={userProfile.uid} />
+            <UsersPage currentUid={userProfile.uid} userProfile={userProfile} />
           )}
           {activePage === 'audit' && isAdmin && <AuditLogPage />}
           {activePage === 'settings' && isAdmin && (
@@ -340,7 +382,7 @@ export default function App() {
         )}
         {printJob?.type === 'day-summary' && printJob.summary && (
           <div className="print-report-sheet">
-            <h1 style={{ margin: 0 }}>{settings?.shopName || 'StepStyle POS'} — Day Summary</h1>
+            <h1 style={{ margin: 0 }}>{settings?.shopName || BRAND.defaultShopName} — Day Summary</h1>
             <p style={{ margin: '4px 0 14px' }}>Closing Date: {printJob.summary.date}</p>
             <table>
               <tbody>
@@ -384,11 +426,31 @@ export default function App() {
                 </tr>
               </tbody>
             </table>
+            {Array.isArray(printJob.summary.salesByStaff) && printJob.summary.salesByStaff.length > 0 && (
+              <table style={{ marginTop: 14 }}>
+                <thead>
+                  <tr>
+                    <th>Cashier / Staff</th>
+                    <th>Bills</th>
+                    <th>Sales</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {printJob.summary.salesByStaff.map((s) => (
+                    <tr key={s.cashierId}>
+                      <td>{s.name}</td>
+                      <td>{s.bills}</td>
+                      <td>{formatINR(s.sales)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
         )}
         {printJob?.type === 'reorder' && (
           <div className="print-report-sheet">
-            <h1 style={{ margin: 0 }}>{settings?.shopName || 'StepStyle POS'} — Low-Stock Reorder List</h1>
+            <h1 style={{ margin: 0 }}>{settings?.shopName || BRAND.defaultShopName} — Low-Stock Reorder List</h1>
             <p style={{ margin: '4px 0 14px' }}>
               Printed on {new Date().toLocaleDateString('en-IN')}
             </p>

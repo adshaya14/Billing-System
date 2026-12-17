@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { callBackend } from '../firebase';
+import { cancelBillInFirestore } from '../services/posService';
 import { formatDateTime, formatINR } from '../utils/format';
 import Receipt80mm from '../components/Receipt80mm';
 import { AlertIcon, PrinterIcon, ReceiptIcon } from '../components/Icons';
@@ -12,8 +12,17 @@ function getBillDateStr(bill) {
   return d.toISOString().slice(0, 10);
 }
 
-export default function BillsPage({ bills, settings, isAdmin, onPrintReceipt }) {
+export default function BillsPage({
+  bills,
+  settings,
+  isAdmin,
+  canCancel = false,
+  userProfile,
+  onPrintReceipt,
+}) {
+  const allowCancel = canCancel || isAdmin;
   const [search, setSearch] = useState('');
+  const [staffFilter, setStaffFilter] = useState('All');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [selectedBill, setSelectedBill] = useState(null);
@@ -22,14 +31,26 @@ export default function BillsPage({ bills, settings, isAdmin, onPrintReceipt }) 
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState('');
 
+  const staffOptions = useMemo(() => {
+    const names = new Set();
+    bills.forEach((b) => {
+      if (b.cashierName) names.add(String(b.cashierName));
+    });
+    return ['All', ...Array.from(names).sort((a, b) => a.localeCompare(b))];
+  }, [bills]);
+
   const filteredBills = useMemo(() => {
     const q = search.trim().toLowerCase();
     return bills.filter((b) => {
+      if (staffFilter !== 'All' && (b.cashierName || 'Staff') !== staffFilter) {
+        return false;
+      }
       if (
         q &&
         !String(b.billNumber || '').toLowerCase().includes(q) &&
         !String(b.customerMobile || '').includes(q) &&
-        !String(b.customerName || '').toLowerCase().includes(q)
+        !String(b.customerName || '').toLowerCase().includes(q) &&
+        !String(b.cashierName || '').toLowerCase().includes(q)
       ) {
         return false;
       }
@@ -38,7 +59,7 @@ export default function BillsPage({ bills, settings, isAdmin, onPrintReceipt }) 
       if (toDate && bDate && bDate > toDate) return false;
       return true;
     });
-  }, [bills, fromDate, search, toDate]);
+  }, [bills, fromDate, search, staffFilter, toDate]);
 
   async function handleConfirmCancel(e) {
     e.preventDefault();
@@ -50,9 +71,10 @@ export default function BillsPage({ bills, settings, isAdmin, onPrintReceipt }) 
     setCancelling(true);
     setError('');
     try {
-      await callBackend('cancel_bill', {
+      await cancelBillInFirestore({
         billId: cancelTarget.id,
         reason: cancelReason.trim(),
+        staff: userProfile,
       });
       setCancelTarget(null);
       setCancelReason('');
@@ -96,6 +118,23 @@ export default function BillsPage({ bills, settings, isAdmin, onPrintReceipt }) 
             />
           </div>
           <div className="field">
+            <label className="field-label" htmlFor="bill-staff">
+              Filter by Staff
+            </label>
+            <select
+              id="bill-staff"
+              className="select"
+              value={staffFilter}
+              onChange={(e) => setStaffFilter(e.target.value)}
+            >
+              {staffOptions.map((s) => (
+                <option key={s} value={s}>
+                  {s === 'All' ? 'All Staff' : s}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
             <label className="field-label" htmlFor="bill-from">
               From Date
             </label>
@@ -119,12 +158,13 @@ export default function BillsPage({ bills, settings, isAdmin, onPrintReceipt }) 
               onChange={(e) => setToDate(e.target.value)}
             />
           </div>
-          {(search || fromDate || toDate) && (
+          {(search || staffFilter !== 'All' || fromDate || toDate) && (
             <button
               type="button"
               className="btn btn-outline"
               onClick={() => {
                 setSearch('');
+                setStaffFilter('All');
                 setFromDate('');
                 setToDate('');
               }}
@@ -165,7 +205,7 @@ export default function BillsPage({ bills, settings, isAdmin, onPrintReceipt }) 
                         <td>
                           <div style={{ fontWeight: 700 }}>{b.billNumber}</div>
                           <div style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)' }}>
-                            {b.cashierName || 'Staff'}
+                            Cashier: {b.cashierName || 'Staff'}
                           </div>
                         </td>
                         <td>
@@ -200,11 +240,11 @@ export default function BillsPage({ bills, settings, isAdmin, onPrintReceipt }) 
                               <PrinterIcon size={15} />
                               <span>Reprint</span>
                             </button>
-                            {isAdmin && !isCancelled && (
+                            {allowCancel && !isCancelled && (
                               <button
                                 type="button"
                                 className="btn btn-sm btn-outline"
-                                style={{ color: 'var(--color-error)', borderColor: '#F5C2BE' }}
+                                style={{ color: 'var(--color-error)', borderColor: 'var(--color-error-border)' }}
                                 onClick={() => {
                                   setCancelTarget(b);
                                   setCancelReason('');
@@ -248,7 +288,7 @@ export default function BillsPage({ bills, settings, isAdmin, onPrintReceipt }) 
                         )}
                         <span className="badge badge-info">{b.paymentMode}</span>
                         <span style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
-                          {b.customerName || b.customerMobile || 'Walk-in'}
+                          {b.customerName || b.customerMobile || 'Walk-in'} • Cashier: {b.cashierName || 'Staff'}
                         </span>
                       </div>
                       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -266,11 +306,11 @@ export default function BillsPage({ bills, settings, isAdmin, onPrintReceipt }) 
                         >
                           <PrinterIcon size={15} /> Reprint
                         </button>
-                        {isAdmin && !isCancelled && (
+                        {allowCancel && !isCancelled && (
                           <button
                             type="button"
                             className="btn btn-sm btn-outline"
-                            style={{ color: 'var(--color-error)', borderColor: '#F5C2BE' }}
+                            style={{ color: 'var(--color-error)', borderColor: 'var(--color-error-border)' }}
                             onClick={() => {
                               setCancelTarget(b);
                               setCancelReason('');

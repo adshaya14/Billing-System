@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
-import { callBackend, db } from '../firebase';
+import { db } from '../firebase';
+import { processReturnInFirestore } from '../services/posService';
 import { formatDateTime, formatINR } from '../utils/format';
 import Receipt80mm from '../components/Receipt80mm';
 import {
@@ -14,7 +15,7 @@ import {
 const RETURN_REASONS = ['Size issue', 'Defect', 'Changed mind', 'Other'];
 const REFUND_MODES = ['Cash', 'UPI', 'Credit note'];
 
-export default function ReturnsPage({ bills, settings, onPrintReturn }) {
+export default function ReturnsPage({ bills, settings, userProfile, onPrintReturn }) {
   const [returnsList, setReturnsList] = useState([]);
   const [lookupInput, setLookupInput] = useState('');
   const [selectedBill, setSelectedBill] = useState(null);
@@ -102,14 +103,14 @@ export default function ReturnsPage({ bills, settings, onPrintReturn }) {
 
     setSubmitting(true);
     try {
-      const res = await callBackend('process_return', {
+      const ret = await processReturnInFirestore({
         billId: selectedBill.id,
         items,
         reason,
         refundMode,
         notes,
+        staff: userProfile,
       });
-      const ret = res.data;
       setCompletedReturn(ret);
       setSelectedBill(null);
       setReturnQtyByPid({});

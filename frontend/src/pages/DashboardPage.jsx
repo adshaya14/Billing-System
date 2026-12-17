@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { callBackend } from '../firebase';
+import {
+  computeDaySummaryFromFirestore,
+  computeSalesReportFromFirestore,
+} from '../services/posService';
 import {
   exportBillsToCsv,
   exportJsonBackup,
@@ -30,21 +33,25 @@ export default function DashboardPage({
     setLoading(true);
     setError('');
     try {
-      const res = await callBackend('sales_report', { startDate, endDate });
-      setReport(res.data);
+      const data = await computeSalesReportFromFirestore({
+        startDate,
+        endDate,
+        productsHint: products,
+      });
+      setReport(data);
     } catch (err) {
-      setError(err?.message || 'Could not load sales report from server.');
+      setError(err?.message || 'Could not calculate sales report.');
     } finally {
       setLoading(false);
     }
-  }, [endDate, startDate]);
+  }, [endDate, products, startDate]);
 
   const loadDaySummary = useCallback(async () => {
     setLoadingDay(true);
     setError('');
     try {
-      const res = await callBackend('day_summary', { date: summaryDate });
-      setDaySummary(res.data);
+      const data = await computeDaySummaryFromFirestore(summaryDate);
+      setDaySummary(data);
     } catch (err) {
       setError(err?.message || 'Could not load day summary.');
     } finally {
@@ -118,7 +125,7 @@ export default function DashboardPage({
         bills,
         customers,
       },
-      `stepstyle-pos-backup-${new Date().toISOString().slice(0, 10)}.json`
+      `kanaku-pos-backup-${new Date().toISOString().slice(0, 10)}.json`
     );
   }
 
@@ -263,6 +270,38 @@ export default function DashboardPage({
                     </div>
                   </div>
                 </div>
+              </div>
+
+              <div className="card" style={{ padding: 0, overflow: 'hidden', marginTop: 18 }}>
+                <div style={{ padding: '16px 18px', borderBottom: '1px solid var(--color-border)' }}>
+                  <h2 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 700 }}>
+                    Cashier / Staff Summary ({daySummary.date})
+                  </h2>
+                </div>
+                {(daySummary.salesByStaff || []).length === 0 ? (
+                  <div className="empty-state">No paid bills recorded on this date.</div>
+                ) : (
+                  <div className="table-wrap">
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th>Cashier / Staff</th>
+                          <th>Bills</th>
+                          <th>Total Sales</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {daySummary.salesByStaff.map((s) => (
+                          <tr key={s.cashierId}>
+                            <td style={{ fontWeight: 600 }}>{s.name}</td>
+                            <td>{s.bills}</td>
+                            <td style={{ fontWeight: 700 }}>{formatINR(s.sales)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             </>
           ) : null}
@@ -471,7 +510,7 @@ export default function DashboardPage({
                 <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
                   <div style={{ padding: '16px 18px', borderBottom: '1px solid var(--color-border)' }}>
                     <h2 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 700 }}>
-                      Sales by Cashier
+                      Sales by Staff
                     </h2>
                   </div>
                   {(report.salesByCashier || []).length === 0 ? (

@@ -1,5 +1,5 @@
 """
-Initial setup & demo data seeder for StepStyle Footwear & Accessories POS.
+Initial setup & demo data seeder for Kanaku POS (Demo Footwear Store).
 
 Creates:
 - Initial Owner/Admin & Cashier users in Firebase Auth + Firestore `users/{uid}`
@@ -115,7 +115,7 @@ def main() -> None:
     if not settings_ref.get().exists:
         settings_ref.set(
             {
-                "shopName": "StepStyle Footwear & Accessories",
+                "shopName": "Demo Footwear Store",
                 "address": "42 MG Road, Commercial Street, Bengaluru 560001",
                 "phone": "+91 98765 43210",
                 "gstNumber": "29ABCDE1234F1Z5",

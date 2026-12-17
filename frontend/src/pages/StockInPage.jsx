@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
-import { callBackend, db } from '../firebase';
+import { db } from '../firebase';
+import { recordStockInFirestore } from '../services/posService';
 import { formatDateTime, formatINR } from '../utils/format';
 import {
   AlertIcon,
@@ -10,7 +11,7 @@ import {
   PrinterIcon,
 } from '../components/Icons';
 
-export default function StockInPage({ products, onPrintReorderList }) {
+export default function StockInPage({ products, userProfile, onPrintReorderList }) {
   const [tab, setTab] = useState('in'); // 'in' | 'adjustment' | 'low-stock'
   const [entries, setEntries] = useState([]);
   const [scanCode, setScanCode] = useState('');
@@ -83,7 +84,7 @@ export default function StockInPage({ products, onPrintReorderList }) {
 
     setSaving(true);
     try {
-      const res = await callBackend('record_stock_in', {
+      const entry = await recordStockInFirestore({
         productId: selectedProductId,
         type: tab === 'adjustment' ? 'adjustment' : 'in',
         quantity: parseInt(quantity || '0', 10),
@@ -91,9 +92,10 @@ export default function StockInPage({ products, onPrintReorderList }) {
         supplier: supplier.trim(),
         reason: reason.trim(),
         entryDate,
+        staff: userProfile,
       });
       setNotice(
-        `${tab === 'adjustment' ? 'Adjusted' : 'Added'} stock for "${res.data.productName}". New stock: ${res.data.newStock}`
+        `${tab === 'adjustment' ? 'Adjusted' : 'Added'} stock for "${entry.productName}". New stock: ${entry.newStock}`
       );
       setQuantity(tab === 'adjustment' ? '-1' : '10');
       setReason('');

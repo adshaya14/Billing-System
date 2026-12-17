@@ -7,7 +7,12 @@ import {
   serverTimestamp,
   updateDoc,
 } from 'firebase/firestore';
-import { callBackend, db } from '../firebase';
+import { db } from '../firebase';
+import {
+  bulkImportProductsInFirestore,
+  generateUniqueBarcodeInFirestore,
+  seedDemoDataInFirestore,
+} from '../services/posService';
 import { formatINR } from '../utils/format';
 import BarcodeSvg from '../components/BarcodeSvg';
 import ConfirmModal from '../components/ConfirmModal';
@@ -107,8 +112,8 @@ export default function ProductsPage({
     setGeneratingCode(true);
     setError('');
     try {
-      const res = await callBackend('generate_barcode');
-      setForm((prev) => ({ ...prev, barcode: res.data.barcode }));
+      const code = await generateUniqueBarcodeInFirestore();
+      setForm((prev) => ({ ...prev, barcode: code }));
     } catch {
       setForm((prev) => ({ ...prev, barcode: '890' + String(Date.now()).slice(-10) }));
     } finally {
@@ -152,8 +157,8 @@ export default function ProductsPage({
 
     setGeneratingCode(true);
     try {
-      const res = await callBackend('generate_barcode');
-      setForm((prev) => ({ ...prev, barcode: res.data.barcode }));
+      const code = await generateUniqueBarcodeInFirestore();
+      setForm((prev) => ({ ...prev, barcode: code }));
     } catch {
       setForm((prev) => ({ ...prev, barcode: '890' + String(Date.now()).slice(-10) }));
     } finally {
@@ -292,9 +297,9 @@ export default function ProductsPage({
     setSeeding(true);
     setError('');
     try {
-      const res = await callBackend('seed_demo_data');
+      const data = await seedDemoDataInFirestore({ staff: userProfile });
       setNotice(
-        `Demo data loaded: ${res.data.productsAdded} products, ${res.data.customersAdded || 0} customers, ${res.data.returnsAdded || 0} sample return.`
+        `Demo data loaded: ${data.productsAdded} products, ${data.customersAdded || 0} customers.`
       );
     } catch (err) {
       setError(err?.message || 'Could not load demo products.');
@@ -376,8 +381,11 @@ export default function ProductsPage({
     if (importRows.length === 0) return;
     setImporting(true);
     try {
-      const res = await callBackend('bulk_import_products', { products: importRows });
-      setNotice(`Imported ${res.data.importedCount} products with unique barcodes.`);
+      const data = await bulkImportProductsInFirestore({
+        rows: importRows,
+        staff: userProfile,
+      });
+      setNotice(`Imported ${data.importedCount} products with unique barcodes.`);
       setImportOpen(false);
       setImportRows([]);
       setImportErrors([]);

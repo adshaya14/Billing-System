@@ -10,7 +10,8 @@ import {
   serverTimestamp,
   where,
 } from 'firebase/firestore';
-import { callBackend, db, getAdminOverrideToken } from '../firebase';
+import { db, verifyAdminCredentials } from '../firebase';
+import { createBillInFirestore, hashPinSha256 } from '../services/posService';
 import { playErrorBeep, playSuccessBeep } from '../utils/audio';
 import { computeCartTotals, formatDateTime, formatINR, round2 } from '../utils/format';
 import ConfirmModal from '../components/ConfirmModal';
@@ -36,6 +37,336 @@ import {
 const CART_STORAGE_KEY = 'stepstyle_pos_cart_v1';
 const BEEP_STORAGE_KEY = 'stepstyle_pos_beep_v1';
 const AUTO_PRINT_STORAGE_KEY = 'stepstyle_pos_auto_print_v1';
+const CASH_NOTE_VALUES = [10, 20, 50, 100, 200, 500, 2000];
+
+function getSmartCashSuggestions(total) {
+  const t = round2(Number(total || 0));
+  if (t <= 0) return [];
+  const nextAbove = (step) => {
+    const cand = Math.ceil((t + 0.01) / step) * step;
+    return cand > t ? cand : cand + step;
+  };
+  const candidates = [];
+  if (t < 100) {
+    candidates.push(nextAbove(10), nextAbove(50), 100, 500);
+  } else if (t < 500) {
+    candidates.push(nextAbove(50), nextAbove(100), nextAbove(200), 500, 1000);
+  } else if (t < 2000) {
+    candidates.push(nextAbove(100), nextAbove(500), nextAbove(1000), 2000);
+  } else {
+    const n500 = nextAbove(500);
+    candidates.push(n500, n500 + 500, nextAbove(1000), nextAbove(1000) + 1000, 5000);
+  }
+  const unique = [];
+  const seen = new Set([Math.round(t)]);
+  for (const val of candidates) {
+    const rounded = Math.round(val);
+    if (rounded > t && !seen.has(rounded)) {
+      seen.add(rounded);
+      unique.push(rounded);
+    }
+  }
+  return unique.sort((a, b) => a - b).slice(0, 3);
+}
+
+const PaymentPanel = React.memo(function PaymentPanel({
+  inputIdSuffix,
+  total,
+  splitMode,
+  onToggleSplitMode,
+  paymentMode,
+  onSelectPaymentMode,
+  amountReceived,
+  onChangeAmountReceived,
+  onAddCashNote,
+  onBackspaceCash,
+  onClearCash,
+  cashReceivedNum,
+  changeToReturn,
+  isCashShort,
+  paymentReference,
+  onChangePaymentReference,
+  paymentParts,
+  onUpdateSplitPart,
+  onAddSplitPart,
+  onRemoveSplitPart,
+  splitPaymentsSum,
+  onEnterSave,
+}) {
+  const suggestions = useMemo(() => getSmartCashSuggestions(total), [total]);
+  const exactVal = round2(total);
+  const shortAmount = round2(Math.max(0, total - cashReceivedNum));
+
+  return (
+    <div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+        <span className="field-label">Payment Mode</span>
+        <button
+          type="button"
+          className="btn btn-sm btn-outline"
+          onClick={onToggleSplitMode}
+        >
+          {splitMode ? 'Single Payment' : 'Split Payment (Cash + UPI)'}
+        </button>
+      </div>
+
+      {!splitMode ? (
+        <>
+          <div className="payment-pills">
+            {['Cash', 'UPI', 'Card'].map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                className={`payment-pill ${paymentMode === mode ? 'selected' : ''}`}
+                onClick={() => onSelectPaymentMode(mode)}
+              >
+                <RupeeIcon size={16} />
+                <span>{mode}</span>
+              </button>
+            ))}
+          </div>
+
+          {paymentMode === 'Cash' ? (
+            <div className="cash-panel-box">
+              <div className="field">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <label className="field-label" htmlFor={`cash-received-${inputIdSuffix}`}>
+                    Amount received (₹)
+                  </label>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{ minHeight: 28, padding: '0 8px' }}
+                    disabled={amountReceived === ''}
+                    onClick={onClearCash}
+                  >
+                    Clear
+                  </button>
+                </div>
+
+                <input
+                  id={`cash-received-${inputIdSuffix}`}
+                  type="text"
+                  inputMode="numeric"
+                  className="input"
+                  placeholder="Leave empty for exact payment"
+                  value={amountReceived}
+                  onChange={(e) => {
+                    const cleaned = e.target.value.replace(/[^0-9.]/g, '');
+                    const parts = cleaned.split('.');
+                    const normalized =
+                      parts.length > 2 ? `${parts[0]}.${parts.slice(1).join('')}` : cleaned;
+                    onChangeAmountReceived(normalized);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      onEnterSave();
+                    }
+                  }}
+                />
+
+                {exactVal > 0 && (
+                  <div className="cash-suggestions-row" aria-label="Cash amount suggestions">
+                    <button
+                      type="button"
+                      className={`cash-suggestion-btn ${
+                        amountReceived !== '' && Math.abs(cashReceivedNum - exactVal) < 0.01
+                          ? 'active'
+                          : ''
+                      }`}
+                      onClick={() => onChangeAmountReceived(String(exactVal))}
+                    >
+                      Exact ({formatINR(exactVal)})
+                    </button>
+                    {suggestions.map((amt) => (
+                      <button
+                        key={amt}
+                        type="button"
+                        className={`cash-suggestion-btn ${
+                          amountReceived !== '' && Math.abs(cashReceivedNum - amt) < 0.01
+                            ? 'active'
+                            : ''
+                        }`}
+                        onClick={() => onChangeAmountReceived(String(amt))}
+                      >
+                        {formatINR(amt).replace(/\.00$/, '')}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="cash-notes-row" aria-label="Add cash notes">
+                  {CASH_NOTE_VALUES.map((note) => (
+                    <button
+                      key={note}
+                      type="button"
+                      className="cash-note-btn"
+                      onClick={() => onAddCashNote(note)}
+                    >
+                      +{note}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className="cash-note-btn"
+                    aria-label="Backspace cash amount"
+                    disabled={amountReceived === ''}
+                    onClick={onBackspaceCash}
+                  >
+                    ⌫
+                  </button>
+                </div>
+              </div>
+
+              <div
+                className={`cash-change-highlight ${
+                  amountReceived === ''
+                    ? ''
+                    : isCashShort
+                    ? 'is-short'
+                    : 'is-ok'
+                }`}
+              >
+                {amountReceived === '' ? (
+                  <>
+                    <span style={{ color: 'var(--color-text-secondary)', fontWeight: 600, fontSize: '0.9rem' }}>
+                      Exact payment (empty)
+                    </span>
+                    <span style={{ color: 'var(--color-text-secondary)', fontWeight: 700 }}>
+                      Change: ₹0.00
+                    </span>
+                  </>
+                ) : isCashShort ? (
+                  <>
+                    <span style={{ fontWeight: 700, color: 'var(--color-error)' }}>
+                      Short by
+                    </span>
+                    <span className="cash-change-amount" style={{ color: 'var(--color-error)' }}>
+                      {formatINR(shortAmount)}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span style={{ fontWeight: 700, color: 'var(--color-success)' }}>
+                      Change to return
+                    </span>
+                    <span className="cash-change-amount" style={{ color: 'var(--color-success)' }}>
+                      {formatINR(changeToReturn)}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="digital-collect-box">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontWeight: 700, color: 'var(--color-primary)', fontSize: '1.02rem' }}>
+                  Collect {formatINR(total)} by {paymentMode}
+                </span>
+              </div>
+              <div className="field">
+                <label
+                  className="field-label"
+                  htmlFor={`pay-ref-${inputIdSuffix}`}
+                  style={{ fontSize: '0.82rem' }}
+                >
+                  Reference / last 4 digits (optional)
+                </label>
+                <input
+                  id={`pay-ref-${inputIdSuffix}`}
+                  type="text"
+                  className="input"
+                  style={{ minHeight: 38 }}
+                  placeholder={paymentMode === 'UPI' ? 'e.g. UPI ref (optional)' : 'e.g. last 4 digits (optional)'}
+                  value={paymentReference}
+                  onChange={(e) => onChangePaymentReference(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      onEnterSave();
+                    }
+                  }}
+                />
+              </div>
+            </div>
+          )}
+        </>
+      ) : (
+        <div
+          style={{
+            background: 'var(--color-bg)',
+            padding: 12,
+            borderRadius: 'var(--radius-sm)',
+            margin: '10px 0 14px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+          }}
+        >
+          {paymentParts.map((part, idx) => (
+            <div key={idx} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <select
+                className="select"
+                style={{ width: 110, minHeight: 40 }}
+                value={part.mode}
+                onChange={(e) => onUpdateSplitPart(idx, { mode: e.target.value })}
+              >
+                <option value="Cash">Cash</option>
+                <option value="UPI">UPI</option>
+                <option value="Card">Card</option>
+              </select>
+              <input
+                type="text"
+                inputMode="numeric"
+                className="input"
+                style={{ minHeight: 40 }}
+                placeholder="Amount (₹)"
+                value={part.amount}
+                onChange={(e) => {
+                  const cleaned = e.target.value.replace(/[^0-9.]/g, '');
+                  const pieces = cleaned.split('.');
+                  const val = pieces.length > 2 ? `${pieces[0]}.${pieces.slice(1).join('')}` : cleaned;
+                  onUpdateSplitPart(idx, { amount: val });
+                }}
+              />
+              {paymentParts.length > 2 && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => onRemoveSplitPart(idx)}
+                >
+                  <TrashIcon size={16} />
+                </button>
+              )}
+            </div>
+          ))}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline"
+              onClick={onAddSplitPart}
+            >
+              <PlusIcon size={14} /> Add mode
+            </button>
+            <span
+              style={{
+                fontWeight: 700,
+                fontSize: '0.9rem',
+                color:
+                  Math.abs(splitPaymentsSum - total) <= 0.05
+                    ? 'var(--color-success)'
+                    : 'var(--color-error)',
+              }}
+            >
+              Paid: {formatINR(splitPaymentsSum)} / {formatINR(total)}
+            </span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
 
 const FALLBACK_CATEGORIES = [
   'Shoes',
@@ -96,6 +427,8 @@ export default function BillingPage({
   const [splitMode, setSplitMode] = useState(false);
   const [paymentMode, setPaymentMode] = useState('Cash');
   const [amountReceived, setAmountReceived] = useState('');
+  const [paymentReference, setPaymentReference] = useState('');
+  const [mobilePaySheetOpen, setMobilePaySheetOpen] = useState(false);
   const [paymentParts, setPaymentParts] = useState([
     { mode: 'Cash', amount: '' },
     { mode: 'UPI', amount: '' },
@@ -167,12 +500,13 @@ export default function BillingPage({
     cancelConfirmOpen ||
     heldModalOpen ||
     approvalModalOpen ||
+    mobilePaySheetOpen ||
     Boolean(viewBillModal);
 
   const focusScanBox = useCallback(() => {
     if (anyModalOpen) return;
     requestAnimationFrame(() => {
-      scanRef.current?.focus();
+      scanRef.current?.focus({ preventScroll: true });
     });
   }, [anyModalOpen]);
 
@@ -458,13 +792,25 @@ export default function BillingPage({
     setQuickPrice('');
     setQuickQty('1');
     setQuickAddOpen(false);
-    requestAnimationFrame(() => scanRef.current?.focus());
+    requestAnimationFrame(() => scanRef.current?.focus({ preventScroll: true }));
   }
 
   const totals = useMemo(
     () => computeCartTotals(cart, discountType, discountValue, pricesIncludeGst),
     [cart, discountType, discountValue, pricesIncludeGst]
   );
+
+  // Keep 2-part split payment second part synced to (Total - First part) if total changes
+  useEffect(() => {
+    if (!splitMode) return;
+    setPaymentParts((prev) => {
+      if (prev.length !== 2 || prev[0].amount === '') return prev;
+      const firstNum = Number(prev[0].amount || 0);
+      const nextSecond = String(Math.max(0, round2(totals.total - firstNum)));
+      if (prev[1].amount === nextSecond) return prev;
+      return [prev[0], { ...prev[1], amount: nextSecond }];
+    });
+  }, [splitMode, totals.total]);
 
   const splitPaymentsSum = useMemo(
     () =>
@@ -475,9 +821,18 @@ export default function BillingPage({
   );
 
   const cashReceivedNum = Number(amountReceived || 0);
+  const isCashShort =
+    !splitMode &&
+    paymentMode === 'Cash' &&
+    amountReceived !== '' &&
+    cashReceivedNum + 0.01 < totals.total;
+  const isSplitInvalid =
+    splitMode && Math.abs(splitPaymentsSum - totals.total) > 0.05;
+  const isSaveDisabled = saving || cart.length === 0 || isCashShort || isSplitInvalid;
+
   const changeToReturn =
     !splitMode && paymentMode === 'Cash' && amountReceived !== ''
-      ? Math.max(0, cashReceivedNum - totals.total)
+      ? Math.max(0, round2(cashReceivedNum - totals.total))
       : 0;
 
   function showSavedToast(bill) {
@@ -527,16 +882,28 @@ export default function BillingPage({
           discountType,
           discountValue: Number(discountValue || 0),
           payments,
+          amountReceived: paymentMode === 'Cash' && amountReceived !== '' ? cashReceivedNum : null,
           customer:
             cleanMobile || customerName.trim()
               ? { mobile: cleanMobile, name: customerName.trim() }
               : null,
-          adminApproval,
         };
 
-        const response = await callBackend('create_bill', payload);
-        const created = response.data;
+        const created = await createBillInFirestore({
+          payload,
+          staff: {
+            uid: userProfile?.uid,
+            name: userProfile?.name || userProfile?.email || 'Cashier',
+            email: userProfile?.email || '',
+            role: userProfile?.role || 'cashier',
+          },
+          approvalInfo: adminApproval,
+        });
 
+        // 1. Show "Bill #... saved" toast for 3 seconds with Reprint & View bill
+        showSavedToast(created);
+
+        // 2. Open 80mm receipt print preview (no page reload)
         let shouldAutoPrint = true;
         try {
           const ap = localStorage.getItem(AUTO_PRINT_STORAGE_KEY);
@@ -548,24 +915,26 @@ export default function BillingPage({
           onPrintReceipt?.(created);
         }
 
-        // Automatically start a fresh empty bill and focus scan box
+        // 3. Clear cart, reset discount/amountReceived/customer fields, payment = Cash, focus scan box without scroll
         setCart([]);
         setUndoStack([]);
         setPendingQty(1);
         setDiscountValue('');
         setAmountReceived('');
+        setPaymentReference('');
         setPaymentMode('Cash');
         setCustomerMobile('');
         setCustomerName('');
         setShowCustomerFields(false);
         setSplitMode(false);
+        setMobilePaySheetOpen(false);
         setApprovalModalOpen(false);
         setApprovalPin('');
         setApprovalPassword('');
 
-        showSavedToast(created);
-        requestAnimationFrame(() => scanRef.current?.focus());
+        requestAnimationFrame(() => scanRef.current?.focus({ preventScroll: true }));
       } catch (err) {
+        // Keep the cart intact and show the exact reason it failed
         const msg = err?.message || 'Could not save the bill. Please check stock and try again.';
         setSaveError(msg);
       } finally {
@@ -585,6 +954,10 @@ export default function BillingPage({
       paymentParts,
       splitMode,
       totals.total,
+      userProfile?.email,
+      userProfile?.name,
+      userProfile?.role,
+      userProfile?.uid,
     ]
   );
 
@@ -652,21 +1025,35 @@ export default function BillingPage({
     e.preventDefault();
     setApprovalError('');
     if (approvalMethod === 'pin') {
-      if (!approvalPin.trim()) {
+      const enteredPin = approvalPin.trim();
+      if (!enteredPin) {
         setApprovalError('Enter Owner approval PIN.');
         return;
       }
-      await submitBillToServer({ pin: approvalPin.trim() });
+      const savedHash = settings?.adminApprovalPinHash || '';
+      if (!savedHash) {
+        setApprovalError(
+          'Owner approval PIN has not been saved yet. Use the Admin Password tab or have Owner save Settings once.'
+        );
+        return;
+      }
+      const enteredHash = await hashPinSha256(enteredPin);
+      if (enteredHash !== savedHash) {
+        setApprovalError('Incorrect Owner approval PIN.');
+        return;
+      }
+      await submitBillToServer({ method: 'pin', approverName: 'Owner PIN' });
     } else {
-      if (!approvalEmail.trim() || !approvalPassword) {
-        setApprovalError('Enter Admin email and password.');
+      const emailToCheck = approvalEmail.trim() || 'owner@stepstyle.local';
+      if (!approvalPassword) {
+        setApprovalError('Enter Admin password.');
         return;
       }
       try {
-        const token = await getAdminOverrideToken(approvalEmail, approvalPassword);
-        await submitBillToServer({ idToken: token });
-      } catch {
-        setApprovalError('Incorrect Admin email or password.');
+        const approvalInfo = await verifyAdminCredentials(emailToCheck, approvalPassword);
+        await submitBillToServer(approvalInfo);
+      } catch (err) {
+        setApprovalError(err?.message || 'Incorrect Admin email or password.');
       }
     }
   }
@@ -738,8 +1125,78 @@ export default function BillingPage({
     await deleteDoc(doc(db, 'heldBills', held.id));
     setHeldModalOpen(false);
     showScanFeedback('success', 'Held bill resumed.');
-    requestAnimationFrame(() => scanRef.current?.focus());
+    requestAnimationFrame(() => scanRef.current?.focus({ preventScroll: true }));
   }
+
+  const handleToggleSplitMode = useCallback(() => {
+    setSplitMode((s) => {
+      const next = !s;
+      if (next) {
+        const half = Math.floor(totals.total / 2);
+        setPaymentParts([
+          { mode: 'Cash', amount: half > 0 ? String(half) : '' },
+          { mode: 'UPI', amount: half > 0 ? String(round2(totals.total - half)) : String(round2(totals.total)) },
+        ]);
+      } else {
+        setPaymentMode('Cash');
+        setAmountReceived('');
+      }
+      return next;
+    });
+  }, [totals.total]);
+
+  const handleSelectPaymentMode = useCallback((mode) => {
+    setPaymentMode(mode);
+    setSaveError('');
+    if (mode === 'Cash') {
+      setAmountReceived('');
+    }
+  }, []);
+
+  const handleAddCashNote = useCallback((note) => {
+    setSaveError('');
+    setAmountReceived((prev) => {
+      const nextVal = round2(Number(prev || 0) + note);
+      return String(nextVal);
+    });
+  }, []);
+
+  const handleBackspaceCash = useCallback(() => {
+    setSaveError('');
+    setAmountReceived((prev) => String(prev || '').slice(0, -1));
+  }, []);
+
+  const handleClearCash = useCallback(() => {
+    setSaveError('');
+    setAmountReceived('');
+  }, []);
+
+  const handleUpdateSplitPart = useCallback(
+    (idx, patch) => {
+      setPaymentParts((prev) => {
+        const next = prev.map((p, i) => (i === idx ? { ...p, ...patch } : p));
+        if (next.length === 2 && idx === 0 && Object.prototype.hasOwnProperty.call(patch, 'amount')) {
+          const raw = patch.amount;
+          if (raw === '') {
+            next[1] = { ...next[1], amount: '' };
+          } else {
+            const firstNum = Number(raw || 0);
+            next[1] = { ...next[1], amount: String(Math.max(0, round2(totals.total - firstNum))) };
+          }
+        }
+        return next;
+      });
+    },
+    [totals.total]
+  );
+
+  const handleAddSplitPart = useCallback(() => {
+    setPaymentParts((prev) => [...prev, { mode: 'Card', amount: '' }]);
+  }, []);
+
+  const handleRemoveSplitPart = useCallback((idx) => {
+    setPaymentParts((prev) => prev.filter((_, i) => i !== idx));
+  }, []);
 
   // Keyboard shortcuts: F2 focus scan, F9 save & print, Ctrl+Z undo last scan
   useEffect(() => {
@@ -1380,231 +1837,36 @@ export default function BillingPage({
             <span className="grand-total-value">{formatINR(totals.total)}</span>
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span className="field-label">Payment Mode</span>
-            <button
-              type="button"
-              className="btn btn-sm btn-outline"
-              onClick={() => {
-                setSplitMode((s) => {
-                  const next = !s;
-                  if (next) {
-                    setPaymentParts([
-                      { mode: 'Cash', amount: String(Math.floor(totals.total / 2)) },
-                      { mode: 'UPI', amount: String(round2(totals.total - Math.floor(totals.total / 2))) },
-                    ]);
-                  }
-                  return next;
-                });
-              }}
-            >
-              {splitMode ? 'Single Payment' : 'Split Payment (Cash + UPI)'}
-            </button>
-          </div>
-
-          {!splitMode ? (
-            <>
-              <div className="payment-pills">
-                {['Cash', 'UPI', 'Card'].map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    className={`payment-pill ${paymentMode === mode ? 'selected' : ''}`}
-                    onClick={() => {
-                      setPaymentMode(mode);
-                      focusScanBox();
-                    }}
-                  >
-                    <RupeeIcon size={16} />
-                    <span>{mode}</span>
-                  </button>
-                ))}
-              </div>
-
-              {paymentMode === 'Cash' && (
-                <div
-                  style={{
-                    background: 'var(--color-bg)',
-                    padding: 12,
-                    borderRadius: 'var(--radius-sm)',
-                    marginBottom: 14,
-                  }}
-                >
-                  <div className="field">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <label className="field-label" htmlFor="cash-received">
-                        Amount received (₹)
-                      </label>
-                      {amountReceived !== '' && (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-ghost"
-                          style={{ minHeight: 28, padding: '0 8px' }}
-                          onClick={() => {
-                            setAmountReceived('');
-                            focusScanBox();
-                          }}
-                        >
-                          Clear
-                        </button>
-                      )}
-                    </div>
-                    <input
-                      id="cash-received"
-                      type="number"
-                      min="0"
-                      step="any"
-                      className="input"
-                      placeholder="Enter cash given by customer"
-                      value={amountReceived}
-                      onChange={(e) => setAmountReceived(e.target.value)}
-                    />
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-outline"
-                        onClick={() => {
-                          setAmountReceived(String(round2(totals.total)));
-                          focusScanBox();
-                        }}
-                      >
-                        Exact
-                      </button>
-                      {[100, 200, 500, 2000].map((note) => (
-                        <button
-                          key={note}
-                          type="button"
-                          className="btn btn-sm btn-outline"
-                          onClick={() => {
-                            const nextVal = round2(Number(amountReceived || 0) + note);
-                            setAmountReceived(String(nextVal));
-                            focusScanBox();
-                          }}
-                        >
-                          +₹{note}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  {amountReceived !== '' && (
-                    <div className="cash-change-highlight">
-                      <span
-                        style={{
-                          fontWeight: 700,
-                          color:
-                            cashReceivedNum + 0.01 < totals.total
-                              ? 'var(--color-error)'
-                              : 'var(--color-success)',
-                        }}
-                      >
-                        {cashReceivedNum + 0.01 < totals.total
-                          ? 'Short Amount'
-                          : 'Change to return'}
-                      </span>
-                      <span
-                        className="cash-change-amount"
-                        style={{
-                          color:
-                            cashReceivedNum + 0.01 < totals.total
-                              ? 'var(--color-error)'
-                              : 'var(--color-success)',
-                        }}
-                      >
-                        {cashReceivedNum + 0.01 < totals.total
-                          ? formatINR(totals.total - cashReceivedNum)
-                          : formatINR(changeToReturn)}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              )}
-            </>
-          ) : (
-            <div
-              style={{
-                background: 'var(--color-bg)',
-                padding: 12,
-                borderRadius: 'var(--radius-sm)',
-                margin: '10px 0 14px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 8,
-              }}
-            >
-              {paymentParts.map((part, idx) => (
-                <div key={idx} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <select
-                    className="select"
-                    style={{ width: 110, minHeight: 40 }}
-                    value={part.mode}
-                    onChange={(e) =>
-                      setPaymentParts((prev) =>
-                        prev.map((p, i) => (i === idx ? { ...p, mode: e.target.value } : p))
-                      )
-                    }
-                  >
-                    <option value="Cash">Cash</option>
-                    <option value="UPI">UPI</option>
-                    <option value="Card">Card</option>
-                  </select>
-                  <input
-                    type="number"
-                    min="0"
-                    step="any"
-                    className="input"
-                    style={{ minHeight: 40 }}
-                    placeholder="Amount (₹)"
-                    value={part.amount}
-                    onChange={(e) =>
-                      setPaymentParts((prev) =>
-                        prev.map((p, i) => (i === idx ? { ...p, amount: e.target.value } : p))
-                      )
-                    }
-                  />
-                  {paymentParts.length > 2 && (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-ghost"
-                      onClick={() =>
-                        setPaymentParts((prev) => prev.filter((_, i) => i !== idx))
-                      }
-                    >
-                      <TrashIcon size={16} />
-                    </button>
-                  )}
-                </div>
-              ))}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-outline"
-                  onClick={() =>
-                    setPaymentParts((prev) => [...prev, { mode: 'Card', amount: '' }])
-                  }
-                >
-                  <PlusIcon size={14} /> Add mode
-                </button>
-                <span
-                  style={{
-                    fontWeight: 700,
-                    fontSize: '0.9rem',
-                    color:
-                      Math.abs(splitPaymentsSum - totals.total) <= 0.05
-                        ? 'var(--color-success)'
-                        : 'var(--color-error)',
-                  }}
-                >
-                  Paid: {formatINR(splitPaymentsSum)} / {formatINR(totals.total)}
-                </span>
-              </div>
-            </div>
-          )}
+          <PaymentPanel
+            inputIdSuffix="card"
+            total={totals.total}
+            splitMode={splitMode}
+            onToggleSplitMode={handleToggleSplitMode}
+            paymentMode={paymentMode}
+            onSelectPaymentMode={handleSelectPaymentMode}
+            amountReceived={amountReceived}
+            onChangeAmountReceived={setAmountReceived}
+            onAddCashNote={handleAddCashNote}
+            onBackspaceCash={handleBackspaceCash}
+            onClearCash={handleClearCash}
+            cashReceivedNum={cashReceivedNum}
+            changeToReturn={changeToReturn}
+            isCashShort={isCashShort}
+            paymentReference={paymentReference}
+            onChangePaymentReference={setPaymentReference}
+            paymentParts={paymentParts}
+            onUpdateSplitPart={handleUpdateSplitPart}
+            onAddSplitPart={handleAddSplitPart}
+            onRemoveSplitPart={handleRemoveSplitPart}
+            splitPaymentsSum={splitPaymentsSum}
+            onEnterSave={handleSaveAndPrint}
+          />
 
           <button
             type="button"
             className="btn btn-primary btn-lg"
             style={{ width: '100%' }}
-            disabled={saving || cart.length === 0}
+            disabled={isSaveDisabled}
             onClick={handleSaveAndPrint}
           >
             <PrinterIcon size={20} />
@@ -1624,7 +1886,7 @@ export default function BillingPage({
                 className="btn btn-sm btn-outline"
                 onClick={() => {
                   setQuickAddOpen(false);
-                  requestAnimationFrame(() => scanRef.current?.focus());
+                  requestAnimationFrame(() => scanRef.current?.focus({ preventScroll: true }));
                 }}
               >
                 Close
@@ -1700,7 +1962,7 @@ export default function BillingPage({
                   className="btn btn-outline"
                   onClick={() => {
                     setQuickAddOpen(false);
-                    requestAnimationFrame(() => scanRef.current?.focus());
+                    requestAnimationFrame(() => scanRef.current?.focus({ preventScroll: true }));
                   }}
                 >
                   Cancel
@@ -1721,7 +1983,7 @@ export default function BillingPage({
         onScan={(code) => processScanCode(code, true, false)}
         onClose={() => {
           setCameraOpen(false);
-          requestAnimationFrame(() => scanRef.current?.focus());
+          requestAnimationFrame(() => scanRef.current?.focus({ preventScroll: true }));
         }}
       />
 
@@ -1736,7 +1998,7 @@ export default function BillingPage({
                 className="btn btn-sm btn-outline"
                 onClick={() => {
                   setSearchModalOpen(false);
-                  requestAnimationFrame(() => scanRef.current?.focus());
+                  requestAnimationFrame(() => scanRef.current?.focus({ preventScroll: true }));
                 }}
               >
                 Close
@@ -1819,7 +2081,7 @@ export default function BillingPage({
                 className="btn btn-sm btn-outline"
                 onClick={() => {
                   setHeldModalOpen(false);
-                  requestAnimationFrame(() => scanRef.current?.focus());
+                  requestAnimationFrame(() => scanRef.current?.focus({ preventScroll: true }));
                 }}
               >
                 Close
@@ -1980,11 +2242,11 @@ export default function BillingPage({
           setDiscountValue('');
           setAmountReceived('');
           setCancelConfirmOpen(false);
-          requestAnimationFrame(() => scanRef.current?.focus());
+          requestAnimationFrame(() => scanRef.current?.focus({ preventScroll: true }));
         }}
         onCancel={() => {
           setCancelConfirmOpen(false);
-          requestAnimationFrame(() => scanRef.current?.focus());
+          requestAnimationFrame(() => scanRef.current?.focus({ preventScroll: true }));
         }}
       />
 
@@ -1999,7 +2261,7 @@ export default function BillingPage({
                 className="btn btn-sm btn-outline"
                 onClick={() => {
                   setViewBillModal(null);
-                  requestAnimationFrame(() => scanRef.current?.focus());
+                  requestAnimationFrame(() => scanRef.current?.focus({ preventScroll: true }));
                 }}
               >
                 Close
@@ -2024,7 +2286,7 @@ export default function BillingPage({
                 className="btn btn-primary"
                 onClick={() => {
                   setViewBillModal(null);
-                  requestAnimationFrame(() => scanRef.current?.focus());
+                  requestAnimationFrame(() => scanRef.current?.focus({ preventScroll: true }));
                 }}
               >
                 Back to Billing
@@ -2034,21 +2296,102 @@ export default function BillingPage({
         </div>
       )}
 
+      {/* Mobile Compact Payment Bottom Sheet */}
+      {mobilePaySheetOpen && (
+        <div
+          className="mobile-sheet-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Payment details"
+          onClick={() => setMobilePaySheetOpen(false)}
+        >
+          <div className="mobile-sheet-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header" style={{ marginBottom: 10 }}>
+              <div>
+                <h2 className="modal-title" style={{ margin: 0 }}>Payment</h2>
+                <div style={{ fontSize: '0.88rem', color: 'var(--color-text-secondary)' }}>
+                  Total: <strong>{formatINR(totals.total)}</strong>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline"
+                onClick={() => setMobilePaySheetOpen(false)}
+              >
+                Done
+              </button>
+            </div>
+
+            <PaymentPanel
+              inputIdSuffix="sheet"
+              total={totals.total}
+              splitMode={splitMode}
+              onToggleSplitMode={handleToggleSplitMode}
+              paymentMode={paymentMode}
+              onSelectPaymentMode={handleSelectPaymentMode}
+              amountReceived={amountReceived}
+              onChangeAmountReceived={setAmountReceived}
+              onAddCashNote={handleAddCashNote}
+              onBackspaceCash={handleBackspaceCash}
+              onClearCash={handleClearCash}
+              cashReceivedNum={cashReceivedNum}
+              changeToReturn={changeToReturn}
+              isCashShort={isCashShort}
+              paymentReference={paymentReference}
+              onChangePaymentReference={setPaymentReference}
+              paymentParts={paymentParts}
+              onUpdateSplitPart={handleUpdateSplitPart}
+              onAddSplitPart={handleAddSplitPart}
+              onRemoveSplitPart={handleRemoveSplitPart}
+              splitPaymentsSum={splitPaymentsSum}
+              onEnterSave={handleSaveAndPrint}
+            />
+
+            <button
+              type="button"
+              className="btn btn-primary btn-lg"
+              style={{ width: '100%' }}
+              disabled={isSaveDisabled}
+              onClick={handleSaveAndPrint}
+            >
+              <PrinterIcon size={18} />
+              <span>{saving ? 'Saving...' : 'Save and print bill'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Mobile Sticky Bottom Summary Bar (below 768px) */}
       <div className="mobile-billing-bar">
         <div className="mobile-billing-total">
-          <span className="mobile-billing-total-label">Total</span>
+          <span className="mobile-billing-total-label">
+            Total • {splitMode ? 'Split' : paymentMode}
+            {isCashShort
+              ? ` • Short ${formatINR(round2(totals.total - cashReceivedNum))}`
+              : changeToReturn > 0
+              ? ` • Chg ${formatINR(changeToReturn)}`
+              : ''}
+          </span>
           <span className="mobile-billing-total-val">{formatINR(totals.total)}</span>
         </div>
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={saving || cart.length === 0}
-          onClick={handleSaveAndPrint}
-        >
-          <PrinterIcon size={18} />
-          <span>{saving ? 'Saving...' : 'Save and print bill'}</span>
-        </button>
+        <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => setMobilePaySheetOpen(true)}
+          >
+            Pay ▾
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={isSaveDisabled}
+            onClick={handleSaveAndPrint}
+          >
+            <PrinterIcon size={18} />
+            <span>{saving ? 'Saving...' : 'Save bill'}</span>
+          </button>
+        </div>
       </div>
     </div>
   );

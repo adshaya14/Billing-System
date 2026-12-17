@@ -1,8 +1,9 @@
 import React from 'react';
+import { BRAND } from '../config/brand';
 import { formatDateTime, formatINR } from '../utils/format';
 
 export default function Receipt80mm({ bill, returnRecord, settings }) {
-  const shopName = settings?.shopName || 'StepStyle Footwear & Accessories';
+  const shopName = settings?.shopName || BRAND.defaultShopName;
   const address = settings?.address || '';
   const phone = settings?.phone || '';
   const gstNumber = (settings?.gstNumber || '').trim();
@@ -14,6 +15,7 @@ export default function Receipt80mm({ bill, returnRecord, settings }) {
     return (
       <div className={paperClass}>
         <div className="receipt-center">
+          <img src={BRAND.logos.enBw} alt={BRAND.name} className="receipt-brand-logo" />
           {logoUrl && (
             <img
               src={logoUrl}
@@ -96,6 +98,7 @@ export default function Receipt80mm({ bill, returnRecord, settings }) {
   return (
     <div className={paperClass}>
       <div className="receipt-center">
+        <img src={BRAND.logos.enBw} alt={BRAND.name} className="receipt-brand-logo" />
         {logoUrl && (
           <img
             src={logoUrl}

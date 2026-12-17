@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { BRAND } from '../config/brand';
 import BarcodeSvg from '../components/BarcodeSvg';
 import { BarcodeIcon, PrinterIcon } from '../components/Icons';
 
@@ -7,7 +8,7 @@ export function StickerCard({ product, shopName }) {
     <div className="sticker-card">
       <div className="sticker-top">
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '34mm' }}>
-          {shopName || 'StepStyle'}
+          {shopName || BRAND.defaultShopName}
         </span>
         {product.size ? <span>Sz: {product.size}</span> : null}
       </div>
@@ -44,7 +45,7 @@ export default function BarcodeLabelsPage({
     }
   }, [onClearPreselect, preselectedProductId]);
 
-  const shopName = settings?.shopName || 'StepStyle';
+  const shopName = settings?.shopName || BRAND.defaultShopName;
 
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();

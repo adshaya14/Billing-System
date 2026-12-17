@@ -1,11 +1,16 @@
 import React, { useState } from 'react';
+import { changeMyPassword } from '../firebase';
+import { BRAND } from '../config/brand';
 import {
+  AlertIcon,
   BarcodeIcon,
   BoxIcon,
   CartIcon,
   ChartIcon,
+  CheckCircleIcon,
   ClipboardIcon,
   CloseIcon,
+  KeyIcon,
   LayersIcon,
   LogoutIcon,
   MenuIcon,
@@ -14,10 +19,15 @@ import {
   RotateCcwIcon,
   SettingsIcon,
   ShieldIcon,
-  TagIcon,
   UsersIcon,
   WifiOffIcon,
 } from './Icons';
+
+function formatRoleLabel(role) {
+  if (role === 'admin') return 'Owner / Admin';
+  if (role === 'manager') return 'Manager';
+  return 'Cashier';
+}
 
 export default function Sidebar({
   activePage,
@@ -29,32 +39,85 @@ export default function Sidebar({
   onLogout,
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const isAdmin = userProfile?.role === 'admin';
+  const [pwModalOpen, setPwModalOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [pwSaving, setPwSaving] = useState(false);
+  const [pwError, setPwError] = useState('');
+  const [pwSuccess, setPwSuccess] = useState('');
 
-  // Exact navigation order; Cashier sees only Billing, Returns, Bills
+  const role = userProfile?.role || 'cashier';
+  const isAdmin = role === 'admin';
+  const canManageInventory = role === 'admin' || role === 'manager';
+
+  // Exact navigation order:
+  // admin -> all; manager -> Billing..Reports; cashier -> Billing, Returns, Bills
   const navItems = [
     { id: 'billing', label: 'Billing', icon: <CartIcon size={20} />, show: true },
     { id: 'returns', label: 'Returns', icon: <RotateCcwIcon size={20} />, show: true },
-    { id: 'products', label: 'Products', icon: <BoxIcon size={20} />, show: isAdmin },
+    { id: 'products', label: 'Products', icon: <BoxIcon size={20} />, show: canManageInventory },
     {
       id: 'stock',
       label: 'Stock In',
       icon: <LayersIcon size={20} />,
       badge: lowStockCount > 0 ? lowStockCount : null,
-      show: isAdmin,
+      show: canManageInventory,
     },
-    { id: 'labels', label: 'Barcode Labels', icon: <BarcodeIcon size={20} />, show: isAdmin },
+    { id: 'labels', label: 'Barcode Labels', icon: <BarcodeIcon size={20} />, show: canManageInventory },
     { id: 'bills', label: 'Bills', icon: <ReceiptIcon size={20} />, show: true },
-    { id: 'customers', label: 'Customers', icon: <UsersIcon size={20} />, show: isAdmin },
-    { id: 'reports', label: 'Reports', icon: <ChartIcon size={20} />, show: isAdmin },
+    { id: 'customers', label: 'Customers', icon: <UsersIcon size={20} />, show: canManageInventory },
+    { id: 'reports', label: 'Reports', icon: <ChartIcon size={20} />, show: canManageInventory },
     { id: 'users', label: 'Users', icon: <ShieldIcon size={20} />, show: isAdmin },
     { id: 'audit', label: 'Audit Log', icon: <ClipboardIcon size={20} />, show: isAdmin },
     { id: 'settings', label: 'Settings', icon: <SettingsIcon size={20} />, show: isAdmin },
   ].filter((item) => item.show);
 
   const initials = (userProfile?.name || 'Staff').slice(0, 1).toUpperCase();
-  const shortShopName = (shopName || 'StepStyle').split(' ')[0] || 'StepStyle';
-  const isMoreActive = isAdmin && !['billing', 'returns', 'bills'].includes(activePage);
+  const displayShopName = (shopName || '').trim() || BRAND.defaultShopName;
+  const shortShopName = (shopName || BRAND.name).trim();
+  const isMoreActive = canManageInventory && !['billing', 'returns', 'bills'].includes(activePage);
+  const roleLabel = formatRoleLabel(role);
+
+  function openChangePassword() {
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
+    setPwError('');
+    setPwSuccess('');
+    setDrawerOpen(false);
+    setPwModalOpen(true);
+  }
+
+  async function handleChangePasswordSubmit(e) {
+    e.preventDefault();
+    setPwError('');
+    setPwSuccess('');
+    if (!currentPassword) {
+      setPwError('Enter your current password.');
+      return;
+    }
+    if (newPassword.length < 6) {
+      setPwError('New password must be at least 6 characters.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPwError('New password and confirmation do not match.');
+      return;
+    }
+    setPwSaving(true);
+    try {
+      await changeMyPassword(currentPassword, newPassword);
+      setPwSuccess('Password updated successfully.');
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+    } catch (err) {
+      setPwError(err?.message || 'Could not change password.');
+    } finally {
+      setPwSaving(false);
+    }
+  }
 
   function handleMobileNav(pageId) {
     onNavigate(pageId);
@@ -66,12 +129,16 @@ export default function Sidebar({
       {/* Desktop Sidebar (unchanged above 768px) */}
       <aside className="sidebar no-print">
         <div className="sidebar-brand">
-          <div className="sidebar-logo">
-            <TagIcon size={22} />
+          <div className="sidebar-logo-pill">
+            <img
+              src={BRAND.logos.en}
+              alt={BRAND.name}
+              className="sidebar-logo-img"
+            />
           </div>
-          <div>
-            <div className="sidebar-shop-name">{shopName || 'StepStyle POS'}</div>
-            <div className="sidebar-shop-sub">Footwear & Accessories</div>
+          <div style={{ padding: '0 4px' }}>
+            <div className="sidebar-shop-name">{displayShopName}</div>
+            <div className="sidebar-shop-sub">{BRAND.tagline}</div>
           </div>
         </div>
 
@@ -115,23 +182,35 @@ export default function Sidebar({
               <div className="user-name" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
                 {userProfile?.name || (userProfile?.role === 'admin' ? 'Shop Owner' : 'Billing Counter')}
               </div>
-              <div className="user-role">
-                {userProfile?.role === 'admin' ? 'Owner / Admin' : 'Cashier'}
-              </div>
+              <div className="user-role">{roleLabel}</div>
             </div>
           </div>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            style={{ justifyContent: 'flex-start', minHeight: 36, fontSize: '0.84rem' }}
+            onClick={openChangePassword}
+          >
+            <KeyIcon size={15} />
+            <span>Change my password</span>
+          </button>
           <button type="button" className="btn btn-outline" onClick={onLogout}>
             <LogoutIcon size={18} />
             <span>Logout</span>
           </button>
+          <div className="brand-copyright">{BRAND.copyright}</div>
         </div>
       </aside>
 
       {/* Mobile Sticky Top Bar (below 768px) */}
       <header className="mobile-topbar no-print">
         <div className="mobile-topbar-brand">
-          <div className="sidebar-logo" style={{ width: 34, height: 34, borderRadius: 8 }}>
-            <TagIcon size={18} />
+          <div className="sidebar-logo" style={{ width: 34, height: 34, borderRadius: 8, padding: 4 }}>
+            <img
+              src={BRAND.logos.icon}
+              alt={BRAND.name}
+              style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+            />
           </div>
           <span className="mobile-topbar-name">{shortShopName}</span>
           {!isOnline && (
@@ -164,15 +243,16 @@ export default function Sidebar({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mobile-drawer-header">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <div className="sidebar-logo" style={{ width: 36, height: 36 }}>
-                  <TagIcon size={18} />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minWidth: 0 }}>
+                <div className="sidebar-logo-pill" style={{ padding: '6px 10px' }}>
+                  <img
+                    src={BRAND.logos.en}
+                    alt={BRAND.name}
+                    style={{ width: '100%', maxWidth: 165, height: 'auto', display: 'block' }}
+                  />
                 </div>
-                <div>
-                  <div className="sidebar-shop-name" style={{ fontSize: '0.98rem' }}>
-                    {shopName || 'StepStyle POS'}
-                  </div>
-                  <div className="sidebar-shop-sub">Footwear & Accessories</div>
+                <div className="sidebar-shop-name" style={{ fontSize: '0.88rem', paddingLeft: 2 }}>
+                  {displayShopName}
                 </div>
               </div>
               <button
@@ -214,11 +294,18 @@ export default function Sidebar({
                   <div className="user-name" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
                     {userProfile?.name || (userProfile?.role === 'admin' ? 'Shop Owner' : 'Billing Counter')}
                   </div>
-                  <div className="user-role">
-                    {userProfile?.role === 'admin' ? 'Owner / Admin' : 'Cashier'}
-                  </div>
+                  <div className="user-role">{roleLabel}</div>
                 </div>
               </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                style={{ justifyContent: 'flex-start', minHeight: 38, fontSize: '0.86rem' }}
+                onClick={openChangePassword}
+              >
+                <KeyIcon size={16} />
+                <span>Change my password</span>
+              </button>
               <button
                 type="button"
                 className="btn btn-outline"
@@ -230,6 +317,7 @@ export default function Sidebar({
                 <LogoutIcon size={18} />
                 <span>Logout</span>
               </button>
+              <div className="brand-copyright">{BRAND.copyright}</div>
             </div>
           </nav>
         </div>
@@ -237,7 +325,7 @@ export default function Sidebar({
 
       {/* Mobile Fixed Bottom Navigation Bar */}
       <nav
-        className={`mobile-bottom-nav no-print ${isAdmin ? 'cols-4' : 'cols-3'}`}
+        className={`mobile-bottom-nav no-print ${canManageInventory ? 'cols-4' : 'cols-3'}`}
         aria-label="Quick Navigation"
       >
         <button
@@ -264,7 +352,7 @@ export default function Sidebar({
           <ReceiptIcon size={20} />
           <span>Bills</span>
         </button>
-        {isAdmin && (
+        {canManageInventory && (
           <button
             type="button"
             className={`bottom-nav-item ${isMoreActive || drawerOpen ? 'active' : ''}`}
@@ -275,6 +363,105 @@ export default function Sidebar({
           </button>
         )}
       </nav>
+
+      {/* Change My Password Modal */}
+      {pwModalOpen && (
+        <div
+          className="modal-backdrop no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Change my password"
+          onClick={() => setPwModalOpen(false)}
+        >
+          <div className="modal-card" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2 className="modal-title">Change My Password</h2>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline"
+                onClick={() => setPwModalOpen(false)}
+              >
+                Close
+              </button>
+            </div>
+
+            {pwError && (
+              <div className="alert-banner alert-error" role="alert">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <AlertIcon size={18} />
+                  <span>{pwError}</span>
+                </span>
+              </div>
+            )}
+
+            {pwSuccess && (
+              <div className="alert-banner alert-success" role="status">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <CheckCircleIcon size={18} />
+                  <span>{pwSuccess}</span>
+                </span>
+              </div>
+            )}
+
+            <form onSubmit={handleChangePasswordSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div className="field">
+                <label className="field-label" htmlFor="self-curr-pw">
+                  Current Password
+                </label>
+                <input
+                  id="self-curr-pw"
+                  type="password"
+                  className="input"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  required
+                  autoFocus
+                />
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor="self-new-pw">
+                  New Password (min 6 characters)
+                </label>
+                <input
+                  id="self-new-pw"
+                  type="password"
+                  minLength={6}
+                  className="input"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor="self-conf-pw">
+                  Confirm New Password
+                </label>
+                <input
+                  id="self-conf-pw"
+                  type="password"
+                  minLength={6}
+                  className="input"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => setPwModalOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={pwSaving}>
+                  {pwSaving ? 'Updating...' : 'Update Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </>
   );
 }

@@ -1,0 +1,103 @@
+:root {
+  /* Extracted Kanaku POS Logo Palette */
+  --brand-primary: #0D7060;
+  --brand-primary-hover: #0A594C;
+  --brand-primary-soft: #E6F4F1;
+  --brand-primary-border: #B7DFD8;
+  --brand-ink: #101820;
+  --brand-secondary: #162028;
+  --brand-accent: #1AD3A4;
+  --brand-accent-strong: #1FCA8F;
+
+  /* App Semantic Variables (Light Theme) */
+  --color-primary: var(--brand-primary);
+  --color-primary-hover: var(--brand-primary-hover);
+  --color-primary-soft: var(--brand-primary-soft);
+  --color-primary-border: var(--brand-primary-border);
+  --color-primary-ring: rgba(13, 112, 96, 0.18);
+  --color-secondary: var(--brand-secondary);
+  --color-accent: var(--brand-accent);
+
+  --color-sidebar-bg: #101820;
+  --color-sidebar-surface: #18232E;
+  --color-sidebar-border: rgba(255, 255, 255, 0.1);
+  --color-sidebar-text: #F2F7F6;
+  --color-sidebar-muted: #9FB1BA;
+  --color-sidebar-hover: rgba(26, 211, 164, 0.1);
+  --color-sidebar-active-bg: #0D7060;
+  --color-sidebar-active-border: #1AD3A4;
+  --color-header-bg: #FFFFFF;
+
+  --color-bg: #F4F8F7;
+  --color-surface: #FFFFFF;
+  --color-surface-subtle: #F8FBFA;
+  --color-border: #DCE5E2;
+  --color-border-strong: #BFD0CA;
+  --color-text: #162028;
+  --color-text-secondary: #4E5D66;
+
+  /* Harmonized Status Colors */
+  --color-success: #15803D;
+  --color-success-hover: #126932;
+  --color-success-soft: #E7F6EC;
+  --color-success-border: #B5DFC4;
+
+  --color-warning: #D97706;
+  --color-warning-text: #92400E;
+  --color-warning-soft: #FEF3C7;
+  --color-warning-border: #F5D08A;
+
+  --color-error: #C92A2A;
+  --color-error-hover: #A82222;
+  --color-error-soft: #FDECEC;
+  --color-error-border: #F5BDBD;
+
+  /* Radii, Shadows, Transitions & Typography */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --shadow-sm: 0 1px 3px rgba(16, 24, 32, 0.07);
+  --shadow-md: 0 6px 20px rgba(16, 24, 32, 0.08);
+  --transition: 170ms ease;
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+/* Dark Theme Palette (ready for optional theme switching) */
+[data-theme='dark'] {
+  --color-primary: #149A84;
+  --color-primary-hover: #1AD3A4;
+  --color-primary-soft: rgba(26, 211, 164, 0.14);
+  --color-primary-border: rgba(26, 211, 164, 0.35);
+  --color-primary-ring: rgba(26, 211, 164, 0.25);
+
+  --color-sidebar-bg: #0B1117;
+  --color-sidebar-surface: #131C25;
+  --color-sidebar-border: rgba(255, 255, 255, 0.08);
+  --color-sidebar-text: #F2F7F6;
+  --color-sidebar-muted: #93A4AE;
+  --color-header-bg: #131C25;
+
+  --color-bg: #0E151B;
+  --color-surface: #152028;
+  --color-surface-subtle: #1A2730;
+  --color-border: #25343E;
+  --color-border-strong: #324653;
+  --color-text: #EEF4F3;
+  --color-text-secondary: #9EB0B8;
+
+  --color-success: #22C55E;
+  --color-success-soft: rgba(34, 197, 94, 0.15);
+  --color-success-border: rgba(34, 197, 94, 0.35);
+
+  --color-warning: #F59E0B;
+  --color-warning-text: #FCD34D;
+  --color-warning-soft: rgba(245, 158, 11, 0.15);
+  --color-warning-border: rgba(245, 158, 11, 0.35);
+
+  --color-error: #EF4444;
+  --color-error-soft: rgba(239, 68, 68, 0.15);
+  --color-error-border: rgba(239, 68, 68, 0.35);
+
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.4);
+}

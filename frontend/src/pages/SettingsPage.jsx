@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
-import { callBackend, db } from '../firebase';
+import { db } from '../firebase';
+import { BRAND } from '../config/brand';
+import { hashPinSha256 } from '../services/posService';
 import { exportBillsToCsv, exportJsonBackup, exportRowsToCsv } from '../utils/format';
 import { AlertIcon, CheckCircleIcon, DownloadIcon, ShieldIcon } from '../components/Icons';
 
@@ -28,16 +30,13 @@ export default function SettingsPage({ settings, products, bills, customers, use
       return true;
     }
   });
-  const [ownerPassword, setOwnerPassword] = useState('');
-  const [cashierPassword, setCashierPassword] = useState('');
-  const [savingPasswords, setSavingPasswords] = useState(false);
   const [savingShop, setSavingShop] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
     setForm({
-      shopName: settings?.shopName || '',
+      shopName: settings?.shopName || BRAND.defaultShopName,
       address: settings?.address || '',
       phone: settings?.phone || '',
       gstNumber: settings?.gstNumber || '',
@@ -67,6 +66,7 @@ export default function SettingsPage({ settings, products, bills, customers, use
     setError('');
     setNotice('');
     try {
+      const pinHash = await hashPinSha256(adminPin.trim());
       await setDoc(
         doc(db, 'settings', 'shop'),
         {
@@ -82,6 +82,7 @@ export default function SettingsPage({ settings, products, bills, customers, use
           paperWidth: form.paperWidth === '58mm' ? '58mm' : '80mm',
           defaultGstPercent: Math.min(100, Math.max(0, Number(form.defaultGstPercent || 0))),
           defaultBeepEnabled: Boolean(form.defaultBeepEnabled),
+          adminApprovalPinHash: pinHash,
           updatedAt: serverTimestamp(),
         },
         { merge: true }
@@ -108,41 +109,6 @@ export default function SettingsPage({ settings, products, bills, customers, use
       setError(err?.message || 'Could not save shop settings.');
     } finally {
       setSavingShop(false);
-    }
-  }
-
-  async function handleChangePasswords(e) {
-    e.preventDefault();
-    setError('');
-    setNotice('');
-
-    if (!ownerPassword && !cashierPassword) {
-      setError('Enter a new Owner password, a new Billing password, or both.');
-      return;
-    }
-    if (ownerPassword && ownerPassword.length < 6) {
-      setError('Owner password must be at least 6 characters.');
-      return;
-    }
-    if (cashierPassword && cashierPassword.length < 6) {
-      setError('Billing password must be at least 6 characters.');
-      return;
-    }
-
-    setSavingPasswords(true);
-    try {
-      const res = await callBackend('change_pos_passwords', {
-        ownerPassword,
-        cashierPassword,
-      });
-      const updated = (res.data?.updated || []).join(' & ');
-      setNotice(`Updated password for: ${updated}.`);
-      setOwnerPassword('');
-      setCashierPassword('');
-    } catch (err) {
-      setError(err?.message || 'Could not update passwords.');
-    } finally {
-      setSavingPasswords(false);
     }
   }
 
@@ -387,39 +353,25 @@ export default function SettingsPage({ settings, products, bills, customers, use
                 Change the default passwords before using the system in your shop.
               </span>
             </div>
-            <form onSubmit={handleChangePasswords} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <div className="field">
-                <label className="field-label" htmlFor="new-owner-pass">
-                  New Owner Password
-                </label>
-                <input
-                  id="new-owner-pass"
-                  type="password"
-                  minLength={6}
-                  className="input"
-                  placeholder="Leave blank to keep current"
-                  value={ownerPassword}
-                  onChange={(e) => setOwnerPassword(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label className="field-label" htmlFor="new-cashier-pass">
-                  New Billing Password
-                </label>
-                <input
-                  id="new-cashier-pass"
-                  type="password"
-                  minLength={6}
-                  className="input"
-                  placeholder="Leave blank to keep current"
-                  value={cashierPassword}
-                  onChange={(e) => setCashierPassword(e.target.value)}
-                />
-              </div>
-              <button type="submit" className="btn btn-primary" disabled={savingPasswords}>
-                {savingPasswords ? 'Updating...' : 'Update Passwords'}
-              </button>
-            </form>
+            <p style={{ marginTop: 0, color: 'var(--color-text-secondary)', lineHeight: 1.5 }}>
+              Because this shop runs on the free Firebase Spark plan (no Cloud Functions), login passwords are changed using the local Python Admin SDK script:
+            </p>
+            <pre
+              style={{
+                margin: 0,
+                padding: 12,
+                borderRadius: 10,
+                background: '#f8fafc',
+                border: '1px solid var(--color-border)',
+                fontSize: '0.84rem',
+                overflowX: 'auto',
+              }}
+            >
+              .\functions\venv\Scripts\python.exe functions\set_passwords.py
+            </pre>
+            <p className="field-helper" style={{ marginTop: 10, marginBottom: 0 }}>
+              Edit the desired passwords in <code>functions/set_passwords.py</code> and run the command above on your Windows PC.
+            </p>
           </div>
 
           {/* Phase 2: Data Backup */}
@@ -484,7 +436,7 @@ export default function SettingsPage({ settings, products, bills, customers, use
               onClick={() =>
                 exportJsonBackup(
                   { exportedAt: new Date().toISOString(), products, bills, customers },
-                  `stepstyle-backup-${new Date().toISOString().slice(0, 10)}.json`
+                  `kanaku-pos-backup-${new Date().toISOString().slice(0, 10)}.json`
                 )
               }
             >

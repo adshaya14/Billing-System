@@ -1,6 +1,6 @@
-# StepStyle POS — Barcode-Scanning Billing System for Footwear & Accessories
+# Kanaku POS — Smart Billing. Simplified.
 
-A fast, staff-friendly Point of Sale (POS) web application built for a retail footwear and accessories store. Staff scan product barcodes at the counter, bills and stock update atomically on the server, and 58mm/80mm thermal receipts and 50mm × 25mm barcode stickers print directly from the browser.
+A fast, staff-friendly Point of Sale (POS) web application built for retail stores (pre-seeded for a demo footwear and accessories store). Staff scan product barcodes at the counter, bills and stock update atomically in Firestore, and 58mm/80mm thermal receipts and 50mm × 25mm barcode stickers print directly from the browser.
 
 ## Tech Stack
 
@@ -16,9 +16,11 @@ A fast, staff-friendly Point of Sale (POS) web application built for a retail fo
 ```text
 ├── frontend/                  # React + Vite POS app
 │   ├── src/
+│   │   ├── config/            # Centralized Kanaku POS branding config (brand.js)
 │   │   ├── components/        # Sidebar, Icons, BarcodeSvg, Receipt80mm, ConfirmModal
 │   │   ├── pages/             # Login, Billing, Returns, Products, StockIn, BarcodeLabels, Bills, Customers, Dashboard, Users, AuditLog, Settings
-│   │   ├── styles/tokens.css  # Design tokens, responsive POS layout, @media print rules
+│   │   ├── services/          # Spark-plan Firestore transactions & reporting (posService.js)
+│   │   ├── styles/            # Brand CSS variables (theme.css) and layout tokens (tokens.css)
 │   │   ├── utils/             # Web Audio scan beeps, INR/GST/CGST/SGST/CSV/JSON helpers
 │   │   └── firebase.js        # Firebase SDK, offline persistence, Admin override verifier
 │   ├── .env.example
@@ -35,7 +37,8 @@ A fast, staff-friendly Point of Sale (POS) web application built for a retail fo
 
 ## Features & Roles
 
-- **Owner / Admin:** Full access to Billing, Returns, Products (with CSV import, size/color variants, scan-to-find, sticker reprint shortcut), Stock In & Adjustments (with low-stock reorder list print), Barcode Labels, Bills (including Cancel Bill with mandatory reason), Customers (history), Reports & Day Summary (with category/cashier splits, best/slowest sellers, CSV & JSON backup), Users (create & deactivate in Auth + Firestore), Audit Log, and Settings.
+- **Owner / Admin:** Full access to Billing, Returns, Products (with CSV import, size/color variants, scan-to-find, sticker reprint shortcut), Stock In & Adjustments (with low-stock reorder list print), Barcode Labels, Bills (including Cancel Bill with mandatory reason and staff filter), Customers (history), Reports & Day Summary (with category/staff splits, best/slowest sellers, CSV & JSON backup), Users (add/edit/deactivate staff, change roles), Audit Log, and Settings.
+- **Manager:** Billing, Returns, Bills (including Cancel Bill), Products, Stock In, Barcode Labels, Customers, and Reports.
 - **Cashier:** Billing, Returns, and Bills only.
 - **Billing & GST Invoice Features:**
   - **Proper GST Invoice:** Configurable `Prices include GST` (MRP-inclusive default), `TAX INVOICE` heading when GSTIN is set, CGST + SGST split with GST rate-slab table on printed receipts, and sequential server-generated `INV-000001` invoice numbers.
@@ -76,9 +79,12 @@ Download a Service Account key from **Firebase Console → Project Settings → 
 $env:GOOGLE_APPLICATION_CREDENTIALS="C:\path\to\serviceAccountKey.json"
 python functions/seed_initial.py
 ```
-Default seeded accounts (override via env vars `POS_ADMIN_EMAIL`, `POS_ADMIN_PASSWORD`, `POS_CASHIER_EMAIL`, `POS_CASHIER_PASSWORD`, `POS_ADMIN_PIN`):
-- **Owner / Admin:** `owner@stepstyle.local` / `111111` (Default approval PIN: `1234`)
-- **Cashier:** `cashier@stepstyle.local` / `222222`
+Default built-in accounts (override via env vars `POS_ADMIN_EMAIL`, `POS_ADMIN_PASSWORD`, `POS_CASHIER_EMAIL`, `POS_CASHIER_PASSWORD`, `POS_ADMIN_PIN`):
+- **Owner / Admin:** Password `111111` (`owner@stepstyle.local`, Default approval PIN: `1234`)
+- **Billing / Cashier:** Password `222222` (`cashier@stepstyle.local`)
+
+---
+© Kanaku POS
 
 ## Deploying to Firebase
 

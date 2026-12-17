@@ -319,7 +319,7 @@ def _get_shop_settings(db) -> dict[str, Any]:
     data = snap.to_dict() if snap.exists else {}
     data = data or {}
     return {
-        "shopName": data.get("shopName", "StepStyle Footwear & Accessories"),
+        "shopName": data.get("shopName", "Demo Footwear Store"),
         "address": data.get("address", ""),
         "phone": data.get("phone", ""),
         "gstNumber": data.get("gstNumber", ""),
@@ -1875,7 +1875,7 @@ def seed_demo_data(req: https_fn.CallableRequest) -> dict[str, Any]:
     if not settings_ref.get().exists:
         settings_ref.set(
             {
-                "shopName": "StepStyle Footwear & Accessories",
+                "shopName": "Demo Footwear Store",
                 "address": "42 MG Road, Commercial Street, Bengaluru 560001",
                 "phone": "+91 98765 43210",
                 "gstNumber": "29ABCDE1234F1Z5",
