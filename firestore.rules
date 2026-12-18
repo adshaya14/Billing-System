@@ -79,6 +79,14 @@ service cloud.firestore {
     //   - defaultGstPercent: number (optional, 0..100)
     //   - defaultBeepEnabled: bool (optional)
     //   - adminApprovalPinHash: string (optional, 0..128 chars, SHA-256 hex for offline/Spark PIN check)
+    //   - returnPolicy: string (optional, 0..500 chars)
+    //   - showLogo: bool (optional)
+    //   - showGstin: bool (optional)
+    //   - showGstSummary: bool (optional)
+    //   - showCustomerDetails: bool (optional)
+    //   - showCashierName: bool (optional)
+    //   - showBillBarcode: bool (optional)
+    //   - receiptFontSize: string (optional, 'small' | 'normal' | 'large')
     //   - createdAt: timestamp (optional, immutable once set)
     //   - updatedAt: timestamp (optional)
     //
@@ -352,7 +360,9 @@ service cloud.firestore {
                'shopName', 'address', 'phone', 'gstNumber', 'footerMessage',
                'pricesIncludeGst', 'maxCashierDiscountPercent', 'billPrefix',
                'logoUrl', 'paperWidth', 'defaultGstPercent', 'defaultBeepEnabled',
-               'adminApprovalPinHash', 'createdAt', 'updatedAt'
+               'adminApprovalPinHash', 'returnPolicy', 'showLogo', 'showGstin',
+               'showGstSummary', 'showCustomerDetails', 'showCashierName',
+               'showBillBarcode', 'receiptFontSize', 'createdAt', 'updatedAt'
              ]) &&
              validStringLength(data, 'shopName', 0, 150) &&
              validStringLength(data, 'address', 0, 500) &&
@@ -368,6 +378,14 @@ service cloud.firestore {
              isValidOptionalNumber(data, 'defaultGstPercent', 0, 100) &&
              isValidOptionalBool(data, 'defaultBeepEnabled') &&
              isValidOptionalString(data, 'adminApprovalPinHash', 0, 128) &&
+             isValidOptionalString(data, 'returnPolicy', 0, 500) &&
+             isValidOptionalBool(data, 'showLogo') &&
+             isValidOptionalBool(data, 'showGstin') &&
+             isValidOptionalBool(data, 'showGstSummary') &&
+             isValidOptionalBool(data, 'showCustomerDetails') &&
+             isValidOptionalBool(data, 'showCashierName') &&
+             isValidOptionalBool(data, 'showBillBarcode') &&
+             (!('receiptFontSize' in data) || (data.receiptFontSize is string && data.receiptFontSize in ['small', 'normal', 'large'])) &&
              isValidOptionalTimestamp(data, 'createdAt') &&
              isValidOptionalTimestamp(data, 'updatedAt');
     }

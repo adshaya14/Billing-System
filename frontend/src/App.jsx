@@ -190,13 +190,23 @@ export default function App() {
 
   const triggerPrint = useCallback((job) => {
     setPrintJob(job);
-    document.body.classList.remove('print-mode-thermal-label', 'print-mode-a4-sheet');
+    document.body.classList.remove(
+      'print-mode-thermal-label',
+      'print-mode-a4-sheet',
+      'print-mode-receipt'
+    );
     if (job.type === 'labels') {
       document.body.classList.add(
         job.mode === 'thermal-label'
           ? 'print-mode-thermal-label'
           : 'print-mode-a4-sheet'
       );
+    } else if (
+      job.type === 'receipt' ||
+      job.type === 'return' ||
+      job.type === 'sample-receipt'
+    ) {
+      document.body.classList.add('print-mode-receipt');
     }
     setTimeout(() => {
       window.print();
@@ -205,6 +215,12 @@ export default function App() {
 
   const handlePrintReceipt = useCallback(
     (bill) => triggerPrint({ type: 'receipt', bill }),
+    [triggerPrint]
+  );
+
+  const handlePrintSampleReceipt = useCallback(
+    (bill, draftSettings) =>
+      triggerPrint({ type: 'sample-receipt', bill, settings: draftSettings }),
     [triggerPrint]
   );
 
@@ -356,6 +372,7 @@ export default function App() {
               bills={bills}
               customers={customers}
               userProfile={userProfile}
+              onPrintSampleReceipt={handlePrintSampleReceipt}
             />
           )}
         </main>
@@ -365,6 +382,9 @@ export default function App() {
       <div className="print-only-root">
         {printJob?.type === 'receipt' && (
           <Receipt80mm bill={printJob.bill} settings={settings} />
+        )}
+        {printJob?.type === 'sample-receipt' && (
+          <Receipt80mm bill={printJob.bill} settings={printJob.settings} />
         )}
         {printJob?.type === 'return' && (
           <Receipt80mm returnRecord={printJob.returnRecord} settings={settings} />

@@ -92,6 +92,7 @@ const PaymentPanel = React.memo(function PaymentPanel({
   onRemoveSplitPart,
   splitPaymentsSum,
   onEnterSave,
+  fourModeRow = false,
 }) {
   const suggestions = useMemo(() => getSmartCashSuggestions(total), [total]);
   const exactVal = round2(total);
@@ -99,32 +100,63 @@ const PaymentPanel = React.memo(function PaymentPanel({
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-        <span className="field-label">Payment Mode</span>
-        <button
-          type="button"
-          className="btn btn-sm btn-outline"
-          onClick={onToggleSplitMode}
-        >
-          {splitMode ? 'Single Payment' : 'Split Payment (Cash + UPI)'}
-        </button>
-      </div>
+      {!fourModeRow && (
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+          <span className="field-label">Payment Mode</span>
+          <button
+            type="button"
+            className="btn btn-sm btn-outline"
+            onClick={onToggleSplitMode}
+          >
+            {splitMode ? 'Single Payment' : 'Split Payment (Cash + UPI)'}
+          </button>
+        </div>
+      )}
+
+      {fourModeRow ? (
+        <div className="payment-pills cols-4">
+          {['Cash', 'UPI', 'Card'].map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              className={`payment-pill ${!splitMode && paymentMode === mode ? 'selected' : ''}`}
+              onClick={() => {
+                if (splitMode) onToggleSplitMode();
+                onSelectPaymentMode(mode);
+              }}
+            >
+              <span>{mode}</span>
+            </button>
+          ))}
+          <button
+            type="button"
+            className={`payment-pill ${splitMode ? 'selected' : ''}`}
+            onClick={() => {
+              if (!splitMode) onToggleSplitMode();
+            }}
+          >
+            <span>Split</span>
+          </button>
+        </div>
+      ) : null}
 
       {!splitMode ? (
         <>
-          <div className="payment-pills">
-            {['Cash', 'UPI', 'Card'].map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                className={`payment-pill ${paymentMode === mode ? 'selected' : ''}`}
-                onClick={() => onSelectPaymentMode(mode)}
-              >
-                <RupeeIcon size={16} />
-                <span>{mode}</span>
-              </button>
-            ))}
-          </div>
+          {!fourModeRow && (
+            <div className="payment-pills">
+              {['Cash', 'UPI', 'Card'].map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className={`payment-pill ${paymentMode === mode ? 'selected' : ''}`}
+                  onClick={() => onSelectPaymentMode(mode)}
+                >
+                  <RupeeIcon size={16} />
+                  <span>{mode}</span>
+                </button>
+              ))}
+            </div>
+          )}
 
           {paymentMode === 'Cash' ? (
             <div className="cash-panel-box">
@@ -429,6 +461,8 @@ export default function BillingPage({
   const [amountReceived, setAmountReceived] = useState('');
   const [paymentReference, setPaymentReference] = useState('');
   const [mobilePaySheetOpen, setMobilePaySheetOpen] = useState(false);
+  const [expandedCartItemId, setExpandedCartItemId] = useState(null);
+  const sheetTouchStartYRef = useRef(null);
   const [paymentParts, setPaymentParts] = useState([
     { mode: 'Cash', amount: '' },
     { mode: 'UPI', amount: '' },
@@ -1241,7 +1275,7 @@ export default function BillingPage({
 
   return (
     <div className="billing-page-wrap">
-      <div className="page-header">
+      <div className="page-header billing-page-header">
         <div>
           <h1 className="page-title">Counter Billing</h1>
           <p className="page-subtitle">
@@ -1359,8 +1393,8 @@ export default function BillingPage({
       )}
 
       <div className="billing-layout">
-        {/* Left side: Scan box + Cart */}
-        <div>
+        {/* Left side: Scan box + Mobile chips + Cart */}
+        <div className="billing-cart-col">
           <form
             onSubmit={handleScanSubmit}
             className={`scan-box ${
@@ -1383,7 +1417,7 @@ export default function BillingPage({
                 placeholder={
                   pendingQty > 1
                     ? `Scan barcode to add ×${pendingQty}`
-                    : 'Scan item barcode (or type 3* then scan)'
+                    : 'Scan item barcode (or 3* then scan)'
                 }
                 aria-label="Scan item barcode"
                 value={scanInput}
@@ -1394,6 +1428,14 @@ export default function BillingPage({
                 }}
                 autoFocus
               />
+              <button
+                type="button"
+                className="btn btn-outline mobile-scan-cam-btn"
+                aria-label="Scan barcode with camera"
+                onClick={() => setCameraOpen(true)}
+              >
+                <CameraIcon size={20} />
+              </button>
               <button
                 type="button"
                 className="btn btn-primary btn-lg scan-add-btn"
@@ -1454,8 +1496,58 @@ export default function BillingPage({
             )}
           </form>
 
-          <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+          {/* Mobile Single-Row Scrollable Action Chips */}
+          <div className="mobile-chips-row" aria-label="Quick billing actions">
+            <button
+              type="button"
+              className="mobile-chip-btn"
+              onClick={() => {
+                setQuickCategory(categoryOptions[0] || 'Shoes');
+                setQuickName('');
+                setQuickPrice('');
+                setQuickQty('1');
+                setQuickAddOpen(true);
+              }}
+            >
+              <PlusIcon size={15} />
+              <span>Quick add</span>
+            </button>
+            <button
+              type="button"
+              className="mobile-chip-btn"
+              onClick={() => setHeldModalOpen(true)}
+            >
+              <PauseIcon size={15} />
+              <span>Held ({heldBills.length})</span>
+            </button>
+            <button
+              type="button"
+              className={`mobile-chip-btn ${beepEnabled ? 'is-active' : ''}`}
+              aria-pressed={beepEnabled}
+              onClick={() => {
+                setBeepEnabled((b) => !b);
+                focusScanBox();
+              }}
+            >
+              <VolumeIcon muted={!beepEnabled} size={15} />
+              <span>Beep {beepEnabled ? 'On' : 'Off'}</span>
+            </button>
+            <button
+              type="button"
+              className="mobile-chip-btn"
+              onClick={() => {
+                setSearchTerm('');
+                setSearchModalOpen(true);
+              }}
+            >
+              <SearchIcon size={15} />
+              <span>Search by name</span>
+            </button>
+          </div>
+
+          <div className="card billing-cart-card" style={{ padding: 0, overflow: 'hidden' }}>
             <div
+              className="billing-cart-header"
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -1634,7 +1726,7 @@ export default function BillingPage({
                   </table>
                 </div>
 
-                {/* Mobile Cart Cards (below 768px) */}
+                {/* Mobile Compact Cart Cards (below 768px) */}
                 <div className="cart-cards-mobile">
                   {cart.map((item) => {
                     const lineGross = item.sellingPrice * item.qty;
@@ -1644,36 +1736,35 @@ export default function BillingPage({
                         ? round2((lineGross * Math.min(ldv, 100)) / 100)
                         : round2(Math.min(ldv, lineGross));
                     const lineNet = round2(lineGross - lineDisc);
+                    const isExpanded = expandedCartItemId === item.id;
                     return (
                       <div
                         key={item.id}
                         className={`mobile-cart-card ${highlightedId === item.id ? 'row-highlight' : ''}`}
                       >
-                        <div className="mobile-cart-top">
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{ fontWeight: 600, fontSize: '0.96rem' }}>
-                              {item.name}{' '}
-                              {item.noBarcode && (
-                                <span className="badge badge-info" style={{ fontSize: '0.7rem' }}>
-                                  No barcode
-                                </span>
-                              )}
-                            </div>
-                            <div style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)' }}>
-                              {item.size ? `Size: ${item.size} • ` : ''}
-                              GST {item.gstPercent}%
-                              {!item.noBarcode ? ` • Stock: ${item.stock}` : ''}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-ghost"
-                            style={{ color: 'var(--color-error)', minHeight: 36, padding: '0 6px' }}
-                            aria-label={`Remove ${item.name}`}
-                            onClick={() => removeItem(item.id)}
-                          >
-                            <TrashIcon size={18} />
-                          </button>
+                        <div
+                          className="mobile-cart-top"
+                          role="button"
+                          tabIndex={0}
+                          onClick={() =>
+                            setExpandedCartItemId((prev) => (prev === item.id ? null : item.id))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setExpandedCartItemId((prev) => (prev === item.id ? null : item.id));
+                            }
+                          }}
+                        >
+                          <div className="mobile-cart-name">{item.name}</div>
+                          {item.size && (
+                            <span className="mobile-cart-size">Sz {item.size}</span>
+                          )}
+                          {lineDisc > 0 && (
+                            <span className="badge badge-success" style={{ fontSize: '0.68rem', padding: '1px 6px' }}>
+                              -{formatINR(lineDisc)}
+                            </span>
+                          )}
                         </div>
 
                         <div className="mobile-cart-row">
@@ -1706,13 +1797,58 @@ export default function BillingPage({
                               +
                             </button>
                           </div>
-                          <div style={{ fontSize: '0.86rem', color: 'var(--color-text-secondary)' }}>
-                            {formatINR(item.sellingPrice)} each
-                          </div>
-                          <div style={{ fontWeight: 800, fontSize: '1.02rem' }}>
+                          <div style={{ fontWeight: 800, fontSize: '0.98rem', marginLeft: 'auto' }}>
                             {formatINR(lineNet)}
                           </div>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            style={{ color: 'var(--color-error)', minHeight: 30, padding: '0 4px' }}
+                            aria-label={`Remove ${item.name}`}
+                            onClick={() => removeItem(item.id)}
+                          >
+                            <TrashIcon size={17} />
+                          </button>
                         </div>
+
+                        {isExpanded && (
+                          <div className="mobile-inline-discount">
+                            <span style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
+                              Line disc:
+                            </span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              className="qty-input"
+                              style={{ width: 72, minHeight: 32, height: 32 }}
+                              placeholder="0"
+                              value={item.discountValue || ''}
+                              onChange={(e) =>
+                                updateItemDiscount(item.id, 'discountValue', e.target.value)
+                              }
+                            />
+                            <select
+                              className="select"
+                              style={{ width: 58, minHeight: 32, height: 32, padding: '2px 6px' }}
+                              value={item.discountType || 'amount'}
+                              onChange={(e) =>
+                                updateItemDiscount(item.id, 'discountType', e.target.value)
+                              }
+                            >
+                              <option value="amount">₹</option>
+                              <option value="percent">%</option>
+                            </select>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline"
+                              style={{ minHeight: 32, padding: '0 10px', marginLeft: 'auto' }}
+                              onClick={() => setExpandedCartItemId(null)}
+                            >
+                              Done
+                            </button>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -2296,20 +2432,35 @@ export default function BillingPage({
         </div>
       )}
 
-      {/* Mobile Compact Payment Bottom Sheet */}
+      {/* Mobile Details & Payment Bottom Sheet */}
       {mobilePaySheetOpen && (
         <div
           className="mobile-sheet-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="Payment details"
+          aria-label="Bill details and payment"
           onClick={() => setMobilePaySheetOpen(false)}
         >
-          <div className="mobile-sheet-card" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="mobile-sheet-card"
+            onClick={(e) => e.stopPropagation()}
+            onTouchStart={(e) => {
+              sheetTouchStartYRef.current = e.touches?.[0]?.clientY ?? null;
+            }}
+            onTouchEnd={(e) => {
+              const startY = sheetTouchStartYRef.current;
+              const endY = e.changedTouches?.[0]?.clientY ?? null;
+              sheetTouchStartYRef.current = null;
+              if (startY !== null && endY !== null && endY - startY > 60) {
+                setMobilePaySheetOpen(false);
+              }
+            }}
+          >
+            <div className="mobile-sheet-drag-handle" aria-hidden="true" />
             <div className="modal-header" style={{ marginBottom: 10 }}>
               <div>
-                <h2 className="modal-title" style={{ margin: 0 }}>Payment</h2>
-                <div style={{ fontSize: '0.88rem', color: 'var(--color-text-secondary)' }}>
+                <h2 className="modal-title" style={{ margin: 0 }}>Bill Details & Payment</h2>
+                <div style={{ fontSize: '0.86rem', color: 'var(--color-text-secondary)' }}>
                   Total: <strong>{formatINR(totals.total)}</strong>
                 </div>
               </div>
@@ -2318,12 +2469,96 @@ export default function BillingPage({
                 className="btn btn-sm btn-outline"
                 onClick={() => setMobilePaySheetOpen(false)}
               >
-                Done
+                Close
               </button>
+            </div>
+
+            <div className="summary-row" style={{ fontSize: '0.92rem' }}>
+              <span style={{ color: 'var(--color-text-secondary)' }}>Subtotal</span>
+              <strong>{formatINR(totals.subtotal)}</strong>
+            </div>
+            <div className="summary-row" style={{ fontSize: '0.92rem' }}>
+              <span style={{ color: 'var(--color-text-secondary)' }}>GST (CGST + SGST)</span>
+              <strong>{formatINR(totals.cgst)} + {formatINR(totals.sgst)}</strong>
+            </div>
+            {totals.discount > 0 && (
+              <div className="summary-row" style={{ color: 'var(--color-success)', fontSize: '0.92rem' }}>
+                <span>Discount ({totals.effectiveDiscountPercent}%)</span>
+                <strong>-{formatINR(totals.discount)}</strong>
+              </div>
+            )}
+
+            <div style={{ margin: '8px 0 10px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <label className="field-label" htmlFor="sheet-discount-input">
+                  Discount
+                </label>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${discountType === 'amount' ? 'btn-primary' : 'btn-outline'}`}
+                    style={{ minHeight: 32 }}
+                    onClick={() => setDiscountType('amount')}
+                  >
+                    ₹ Off
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${discountType === 'percent' ? 'btn-primary' : 'btn-outline'}`}
+                    style={{ minHeight: 32 }}
+                    onClick={() => setDiscountType('percent')}
+                  >
+                    % Off
+                  </button>
+                </div>
+              </div>
+              <input
+                id="sheet-discount-input"
+                type="number"
+                min="0"
+                step="any"
+                className="input"
+                style={{ minHeight: 40 }}
+                placeholder={discountType === 'percent' ? 'e.g. 10 (%)' : 'e.g. 100 (₹)'}
+                value={discountValue}
+                onChange={(e) => setDiscountValue(e.target.value)}
+              />
+            </div>
+
+            <div style={{ marginBottom: 10 }}>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline"
+                style={{ width: '100%', minHeight: 36, marginBottom: showCustomerFields ? 8 : 0 }}
+                onClick={() => setShowCustomerFields((v) => !v)}
+              >
+                {showCustomerFields ? 'Hide customer' : '+ Add customer'}
+              </button>
+              {showCustomerFields && (
+                <div className="form-grid" style={{ gap: 8 }}>
+                  <input
+                    type="tel"
+                    className="input"
+                    style={{ minHeight: 40 }}
+                    placeholder="Customer mobile (10 digits)"
+                    value={customerMobile}
+                    onChange={(e) => setCustomerMobile(e.target.value)}
+                  />
+                  <input
+                    type="text"
+                    className="input"
+                    style={{ minHeight: 40 }}
+                    placeholder="Customer name (optional)"
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                  />
+                </div>
+              )}
             </div>
 
             <PaymentPanel
               inputIdSuffix="sheet"
+              fourModeRow
               total={totals.total}
               splitMode={splitMode}
               onToggleSplitMode={handleToggleSplitMode}
@@ -2361,37 +2596,37 @@ export default function BillingPage({
         </div>
       )}
 
-      {/* Mobile Sticky Bottom Summary Bar (below 768px) */}
+      {/* Mobile Sticky Bottom Summary Bar (~72px, above 56px Bottom Nav) */}
       <div className="mobile-billing-bar">
-        <div className="mobile-billing-total">
+        <button
+          type="button"
+          className="mobile-billing-total-trigger"
+          aria-label="Open bill details and payment options"
+          onClick={() => setMobilePaySheetOpen(true)}
+        >
+          <span className="mobile-billing-total-val">
+            Total {formatINR(totals.total)}
+          </span>
           <span className="mobile-billing-total-label">
-            Total • {splitMode ? 'Split' : paymentMode}
+            {cart.reduce((s, i) => s + i.qty, 0)} {cart.reduce((s, i) => s + i.qty, 0) === 1 ? 'item' : 'items'} •{' '}
+            {splitMode ? 'Split' : paymentMode}
             {isCashShort
               ? ` • Short ${formatINR(round2(totals.total - cashReceivedNum))}`
               : changeToReturn > 0
               ? ` • Chg ${formatINR(changeToReturn)}`
-              : ''}
+              : ''}{' '}
+            ▲
           </span>
-          <span className="mobile-billing-total-val">{formatINR(totals.total)}</span>
-        </div>
-        <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-          <button
-            type="button"
-            className="btn btn-outline"
-            onClick={() => setMobilePaySheetOpen(true)}
-          >
-            Pay ▾
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={isSaveDisabled}
-            onClick={handleSaveAndPrint}
-          >
-            <PrinterIcon size={18} />
-            <span>{saving ? 'Saving...' : 'Save bill'}</span>
-          </button>
-        </div>
+        </button>
+        <button
+          type="button"
+          className="btn btn-primary mobile-billing-save-btn"
+          disabled={isSaveDisabled}
+          onClick={handleSaveAndPrint}
+        >
+          <PrinterIcon size={18} />
+          <span>{saving ? 'Saving...' : 'Save bill'}</span>
+        </button>
       </div>
     </div>
   );

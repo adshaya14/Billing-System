@@ -205,14 +205,14 @@ export default function Sidebar({
       {/* Mobile Sticky Top Bar (below 768px) */}
       <header className="mobile-topbar no-print">
         <div className="mobile-topbar-brand">
-          <div className="sidebar-logo" style={{ width: 34, height: 34, borderRadius: 8, padding: 4 }}>
+          <div className="sidebar-logo" style={{ width: 30, height: 30, borderRadius: 7, padding: 3 }}>
             <img
               src={BRAND.logos.icon}
               alt={BRAND.name}
               style={{ width: '100%', height: '100%', objectFit: 'contain' }}
             />
           </div>
-          <span className="mobile-topbar-name">{shortShopName}</span>
+          <span className="mobile-topbar-name">{BRAND.name}</span>
           {!isOnline && (
             <span className="badge badge-warning" style={{ padding: '2px 8px', fontSize: '0.72rem' }}>
               <WifiOffIcon size={12} /> Offline

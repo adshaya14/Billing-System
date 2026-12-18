@@ -1,5 +1,6 @@
 import React from 'react';
 import { BRAND } from '../config/brand';
+import BarcodeSvg from './BarcodeSvg';
 import { formatDateTime, formatINR } from '../utils/format';
 
 export default function Receipt80mm({ bill, returnRecord, settings }) {
@@ -7,39 +8,72 @@ export default function Receipt80mm({ bill, returnRecord, settings }) {
   const address = settings?.address || '';
   const phone = settings?.phone || '';
   const gstNumber = (settings?.gstNumber || '').trim();
-  const footerMessage = settings?.footerMessage || 'Thank you, visit again!';
+  const footerMessage =
+    settings?.footerMessage !== undefined
+      ? settings.footerMessage
+      : 'Thank you, visit again!';
+  const returnPolicy = (settings?.returnPolicy || '').trim();
   const logoUrl = (settings?.logoUrl || '').trim();
-  const paperClass = settings?.paperWidth === '58mm' ? 'receipt-80mm receipt-58mm' : 'receipt-80mm';
+
+  const is58mm = settings?.paperWidth === '58mm';
+  const showLogo = settings?.showLogo !== false;
+  const showGstin = settings?.showGstin !== false;
+  const showGstSummary = settings?.showGstSummary !== false;
+  const showCustomerDetails = settings?.showCustomerDetails !== false;
+  const showCashierName = settings?.showCashierName !== false;
+  const showBillBarcode = settings?.showBillBarcode !== false;
+  const fontSize = ['small', 'normal', 'large'].includes(settings?.receiptFontSize)
+    ? settings.receiptFontSize
+    : 'normal';
+
+  const paperClass = [
+    'receipt-80mm',
+    is58mm ? 'receipt-58mm' : '',
+    `receipt-font-${fontSize}`,
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   if (returnRecord) {
     return (
       <div className={paperClass}>
         <div className="receipt-center">
-          <img src={BRAND.logos.enBw} alt={BRAND.name} className="receipt-brand-logo" />
-          {logoUrl && (
-            <img
-              src={logoUrl}
-              alt={shopName}
-              style={{ maxWidth: '36mm', maxHeight: '14mm', objectFit: 'contain', marginBottom: 4 }}
-            />
+          {showLogo && (
+            <>
+              <img src={BRAND.logos.enBw} alt={BRAND.name} className="receipt-brand-logo" />
+              {logoUrl && (
+                <img
+                  src={logoUrl}
+                  alt={shopName}
+                  style={{ maxWidth: '36mm', maxHeight: '14mm', objectFit: 'contain', marginBottom: 4 }}
+                />
+              )}
+            </>
           )}
-          <div style={{ fontSize: '14px', fontWeight: 700 }}>{shopName}</div>
-          {address && <div style={{ fontSize: '11px', marginTop: 2 }}>{address}</div>}
-          {phone && <div style={{ fontSize: '11px' }}>Ph: {phone}</div>}
-          {gstNumber && <div style={{ fontSize: '11px', fontWeight: 700 }}>GSTIN: {gstNumber}</div>}
-          <div style={{ fontSize: '12px', fontWeight: 700, marginTop: 4 }}>RETURN / CREDIT RECEIPT</div>
+          <div className="receipt-shop-title">{shopName}</div>
+          {address && <div className="receipt-meta-line" style={{ marginTop: 2 }}>{address}</div>}
+          {phone && <div className="receipt-meta-line">Ph: {phone}</div>}
+          {showGstin && gstNumber && (
+            <div className="receipt-meta-line" style={{ fontWeight: 700 }}>
+              GSTIN: {gstNumber}
+            </div>
+          )}
+          <div className="receipt-doc-heading" style={{ marginTop: 4 }}>
+            RETURN / CREDIT RECEIPT
+          </div>
         </div>
 
         <div className="receipt-divider" />
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px' }}>
+        <div className="receipt-kv receipt-meta-line">
           <span><strong>Return:</strong> {returnRecord.returnNumber}</span>
           <span>{formatDateTime(returnRecord.createdAt || returnRecord.createdAtIso)}</span>
         </div>
-        <div style={{ fontSize: '11px' }}>Against Bill: {returnRecord.billNumber}</div>
-        {returnRecord.customerName && (
-          <div style={{ fontSize: '11px' }}>
-            Customer: {returnRecord.customerName} {returnRecord.customerMobile ? `(${returnRecord.customerMobile})` : ''}
+        <div className="receipt-meta-line">Against Bill: {returnRecord.billNumber}</div>
+        {showCustomerDetails && returnRecord.customerName && (
+          <div className="receipt-meta-line">
+            Customer: {returnRecord.customerName}{' '}
+            {returnRecord.customerMobile ? `(${returnRecord.customerMobile})` : ''}
           </div>
         )}
 
@@ -69,20 +103,32 @@ export default function Receipt80mm({ bill, returnRecord, settings }) {
 
         <div className="receipt-divider" />
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700, fontSize: '13px' }}>
+        <div className="receipt-grand-row">
           <span>TOTAL REFUND</span>
           <span>{formatINR(returnRecord.refundAmount)}</span>
         </div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', marginTop: 3 }}>
+        <div className="receipt-kv receipt-meta-line" style={{ marginTop: 3 }}>
           <span>Refund Mode</span>
           <strong>{returnRecord.refundMode}</strong>
         </div>
-        <div style={{ fontSize: '11px', marginTop: 2 }}>Reason: {returnRecord.reason}</div>
+        <div className="receipt-meta-line" style={{ marginTop: 2 }}>Reason: {returnRecord.reason}</div>
 
         <div className="receipt-divider" />
-        <div className="receipt-center" style={{ fontSize: '11px' }}>
+        <div className="receipt-center receipt-meta-line">
           <strong>Thank you, visit again</strong>
+          {returnPolicy && <div style={{ marginTop: 2 }}>{returnPolicy}</div>}
         </div>
+        {showBillBarcode && returnRecord.returnNumber && (
+          <div className="receipt-barcode-wrap">
+            <BarcodeSvg
+              value={returnRecord.returnNumber}
+              height={is58mm ? 26 : 32}
+              width={is58mm ? 1.1 : 1.3}
+              displayValue
+              fontSize={9}
+            />
+          </div>
+        )}
       </div>
     );
   }
@@ -98,23 +144,31 @@ export default function Receipt80mm({ bill, returnRecord, settings }) {
   return (
     <div className={paperClass}>
       <div className="receipt-center">
-        <img src={BRAND.logos.enBw} alt={BRAND.name} className="receipt-brand-logo" />
-        {logoUrl && (
-          <img
-            src={logoUrl}
-            alt={shopName}
-            style={{ maxWidth: '36mm', maxHeight: '14mm', objectFit: 'contain', marginBottom: 4 }}
-          />
+        {showLogo && (
+          <>
+            <img src={BRAND.logos.enBw} alt={BRAND.name} className="receipt-brand-logo" />
+            {logoUrl && (
+              <img
+                src={logoUrl}
+                alt={shopName}
+                style={{ maxWidth: '36mm', maxHeight: '14mm', objectFit: 'contain', marginBottom: 4 }}
+              />
+            )}
+          </>
         )}
         {gstNumber && (
-          <div style={{ fontSize: '12px', fontWeight: 700, letterSpacing: '0.06em', marginBottom: 2 }}>
+          <div className="receipt-doc-heading" style={{ marginBottom: 2 }}>
             TAX INVOICE
           </div>
         )}
-        <div style={{ fontSize: '15px', fontWeight: 700 }}>{shopName}</div>
-        {address && <div style={{ fontSize: '11px', marginTop: 2 }}>{address}</div>}
-        {phone && <div style={{ fontSize: '11px' }}>Ph: {phone}</div>}
-        {gstNumber && <div style={{ fontSize: '11px', fontWeight: 700 }}>GSTIN: {gstNumber}</div>}
+        <div className="receipt-shop-title">{shopName}</div>
+        {address && <div className="receipt-meta-line" style={{ marginTop: 2 }}>{address}</div>}
+        {phone && <div className="receipt-meta-line">Ph: {phone}</div>}
+        {showGstin && gstNumber && (
+          <div className="receipt-meta-line" style={{ fontWeight: 700 }}>
+            GSTIN: {gstNumber}
+          </div>
+        )}
         {bill.status === 'Cancelled' && (
           <div style={{ fontWeight: 700, border: '1px solid #000', padding: '2px 6px', marginTop: 4 }}>
             *** CANCELLED ***
@@ -124,17 +178,19 @@ export default function Receipt80mm({ bill, returnRecord, settings }) {
 
       <div className="receipt-divider" />
 
-      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px' }}>
+      <div className="receipt-kv receipt-meta-line">
         <span>
           <strong>Bill:</strong> {bill.billNumber}
         </span>
         <span>{formatDateTime(bill.createdAt || bill.createdAtIso)}</span>
       </div>
-      {bill.cashierName && (
-        <div style={{ fontSize: '11px', marginTop: 2 }}>Cashier: {bill.cashierName}</div>
+      {showCashierName && bill.cashierName && (
+        <div className="receipt-meta-line" style={{ marginTop: 2 }}>
+          Cashier: {bill.cashierName}
+        </div>
       )}
-      {(bill.customerName || bill.customerMobile) && (
-        <div style={{ fontSize: '11px', marginTop: 2 }}>
+      {showCustomerDetails && (bill.customerName || bill.customerMobile) && (
+        <div className="receipt-meta-line" style={{ marginTop: 2 }}>
           Customer: {bill.customerName || 'Walk-in'}{' '}
           {bill.customerMobile ? `(${bill.customerMobile})` : ''}
         </div>
@@ -158,7 +214,7 @@ export default function Receipt80mm({ bill, returnRecord, settings }) {
                 {item.name}
                 {item.size ? ` (${item.size})` : ''}
                 {Number(item.lineDiscount || 0) > 0 && (
-                  <div style={{ fontSize: '10px' }}>
+                  <div className="receipt-sub-line">
                     Disc: -{Number(item.lineDiscount).toFixed(2)}
                   </div>
                 )}
@@ -175,12 +231,12 @@ export default function Receipt80mm({ bill, returnRecord, settings }) {
 
       <div className="receipt-divider" />
 
-      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+      <div className="receipt-kv">
         <span>Taxable Subtotal</span>
         <span>{formatINR(bill.subtotal)}</span>
       </div>
       {Number(bill.discount || 0) > 0 && (
-        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+        <div className="receipt-kv">
           <span>
             Discount
             {bill.discountDetails?.effectiveDiscountPercent
@@ -190,34 +246,26 @@ export default function Receipt80mm({ bill, returnRecord, settings }) {
           <span>-{formatINR(bill.discount)}</span>
         </div>
       )}
-      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+      <div className="receipt-kv">
         <span>CGST</span>
         <span>{formatINR(cgst)}</span>
       </div>
-      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+      <div className="receipt-kv">
         <span>SGST</span>
         <span>{formatINR(sgst)}</span>
       </div>
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          fontSize: '14px',
-          fontWeight: 700,
-          marginTop: 4,
-          paddingTop: 4,
-          borderTop: '1px solid #333',
-        }}
-      >
+      <div className="receipt-grand-row">
         <span>GRAND TOTAL</span>
         <span>{formatINR(bill.total)}</span>
       </div>
 
-      {Array.isArray(bill.taxSlabs) && bill.taxSlabs.length > 0 && (
+      {showGstSummary && Array.isArray(bill.taxSlabs) && bill.taxSlabs.length > 0 && (
         <>
           <div className="receipt-divider" />
-          <div style={{ fontSize: '10px', fontWeight: 700, marginBottom: 2 }}>GST Summary</div>
-          <table className="receipt-table" style={{ fontSize: '10px' }}>
+          <div className="receipt-sub-line" style={{ fontWeight: 700, marginBottom: 2 }}>
+            GST Summary
+          </div>
+          <table className="receipt-table receipt-table-sub">
             <thead>
               <tr>
                 <th style={{ textAlign: 'left' }}>Rate</th>
@@ -242,10 +290,10 @@ export default function Receipt80mm({ bill, returnRecord, settings }) {
 
       <div className="receipt-divider" />
 
-      <div style={{ fontSize: '11px' }}>
+      <div className="receipt-meta-line">
         <strong>Payments:</strong>
         {payments.map((p, i) => (
-          <div key={`${p.mode}-${i}`} style={{ display: 'flex', justifyContent: 'space-between' }}>
+          <div key={`${p.mode}-${i}`} className="receipt-kv">
             <span>{p.mode}</span>
             <span>{formatINR(p.amount)}</span>
           </div>
@@ -253,11 +301,11 @@ export default function Receipt80mm({ bill, returnRecord, settings }) {
       </div>
       {Number(bill.changeAmount || 0) > 0 && (
         <>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', marginTop: 2 }}>
+          <div className="receipt-kv receipt-meta-line" style={{ marginTop: 2 }}>
             <span>Cash Received</span>
             <span>{formatINR(bill.amountReceived)}</span>
           </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px' }}>
+          <div className="receipt-kv receipt-meta-line">
             <span>Change Returned</span>
             <span>{formatINR(bill.changeAmount)}</span>
           </div>
@@ -266,12 +314,25 @@ export default function Receipt80mm({ bill, returnRecord, settings }) {
 
       <div className="receipt-divider" />
 
-      <div className="receipt-center" style={{ fontSize: '11px', marginTop: 4 }}>
+      <div className="receipt-center receipt-meta-line" style={{ marginTop: 4 }}>
         <div style={{ fontWeight: 700 }}>Thank you, visit again</div>
         {footerMessage && footerMessage.toLowerCase() !== 'thank you, visit again' && (
           <div style={{ marginTop: 2 }}>{footerMessage}</div>
         )}
+        {returnPolicy && <div style={{ marginTop: 3 }}>{returnPolicy}</div>}
       </div>
+
+      {showBillBarcode && bill.billNumber && (
+        <div className="receipt-barcode-wrap">
+          <BarcodeSvg
+            value={bill.billNumber}
+            height={is58mm ? 26 : 32}
+            width={is58mm ? 1.1 : 1.3}
+            displayValue
+            fontSize={9}
+          />
+        </div>
+      )}
     </div>
   );
 }
