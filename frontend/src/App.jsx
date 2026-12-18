@@ -14,8 +14,10 @@ import { auth, db } from './firebase';
 import { BRAND } from './config/brand';
 import { formatINR } from './utils/format';
 import Sidebar from './components/Sidebar';
+import AppHeader from './components/AppHeader';
 import Receipt80mm from './components/Receipt80mm';
 import LoginPage from './pages/LoginPage';
+import DashboardHomePage from './pages/DashboardHomePage';
 import BillingPage from './pages/BillingPage';
 import ReturnsPage from './pages/ReturnsPage';
 import ProductsPage from './pages/ProductsPage';
@@ -36,6 +38,14 @@ export default function App() {
 
   const [activePage, setActivePage] = useState('billing');
   const [preselectedStickerId, setPreselectedStickerId] = useState(null);
+  const [pwModalTrigger, setPwModalTrigger] = useState(0);
+  const [theme, setTheme] = useState(() => {
+    try {
+      return localStorage.getItem('kanaku_pos_theme_v1') === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -49,6 +59,16 @@ export default function App() {
   // Global print job: receipt | return | labels | day-summary | reorder
   const [printJob, setPrintJob] = useState(null);
   const lastLoginUidRef = useRef('');
+  const landingUidRef = useRef('');
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem('kanaku_pos_theme_v1', theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
 
   useEffect(() => {
     const goOnline = () => setIsOnline(true);
@@ -165,21 +185,29 @@ export default function App() {
   }, [userProfile]);
 
   // Role capabilities:
-  // admin: all pages
-  // manager: billing, returns, bills, products, stock, labels, customers, reports
-  // cashier: billing, returns, bills
+  // admin: all pages (lands on Dashboard)
+  // manager: dashboard, billing, returns, bills, products, stock, labels, customers, reports
+  // cashier: billing, returns, bills (lands on Billing)
   const role = userProfile?.role || 'cashier';
   const isAdmin = role === 'admin';
   const canManageInventory = role === 'admin' || role === 'manager';
 
   useEffect(() => {
-    if (!userProfile) return;
+    if (!userProfile) {
+      landingUidRef.current = '';
+      return;
+    }
+    if (landingUidRef.current !== userProfile.uid) {
+      landingUidRef.current = userProfile.uid;
+      setActivePage(canManageInventory ? 'dashboard' : 'billing');
+      return;
+    }
     if (isAdmin) return;
     const allowed = canManageInventory
-      ? ['billing', 'returns', 'bills', 'products', 'stock', 'labels', 'customers', 'reports']
+      ? ['dashboard', 'billing', 'returns', 'bills', 'products', 'stock', 'labels', 'customers', 'reports']
       : ['billing', 'returns', 'bills'];
     if (!allowed.includes(activePage)) {
-      setActivePage('billing');
+      setActivePage(canManageInventory ? 'dashboard' : 'billing');
     }
   }, [activePage, canManageInventory, isAdmin, userProfile]);
 
@@ -288,14 +316,44 @@ export default function App() {
           shopName={settings?.shopName}
           isOnline={isOnline}
           lowStockCount={lowStockCount}
+          theme={theme}
+          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          pwModalTrigger={pwModalTrigger}
           onLogout={() => {
+            landingUidRef.current = '';
             setActivePage('billing');
             signOut(auth);
           }}
         />
 
-        <main className="main-area">
-          {activePage === 'billing' && (
+        <div className="app-content-col">
+          <AppHeader
+            activePage={activePage}
+            onNavigate={setActivePage}
+            products={products}
+            bills={bills}
+            customers={customers}
+            userProfile={userProfile}
+            theme={theme}
+            onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            onOpenChangePassword={() => setPwModalTrigger((c) => c + 1)}
+            onLogout={() => {
+              landingUidRef.current = '';
+              setActivePage('billing');
+              signOut(auth);
+            }}
+          />
+
+          <main className="main-area">
+            {activePage === 'dashboard' && canManageInventory && (
+              <DashboardHomePage
+                products={products}
+                bills={bills}
+                userProfile={userProfile}
+                onNavigate={setActivePage}
+              />
+            )}
+            {activePage === 'billing' && (
             <BillingPage
               products={products}
               categories={categories}
@@ -376,6 +434,7 @@ export default function App() {
             />
           )}
         </main>
+        </div>
       </div>
 
       {/* Print-only root */}

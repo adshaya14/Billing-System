@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { changeMyPassword } from '../firebase';
 import { BRAND } from '../config/brand';
 import {
@@ -10,18 +10,26 @@ import {
   CheckCircleIcon,
   ClipboardIcon,
   CloseIcon,
+  HomeIcon,
   KeyIcon,
   LayersIcon,
   LogoutIcon,
   MenuIcon,
+  MoonIcon,
   MoreIcon,
+  PanelLeftCloseIcon,
+  PanelLeftOpenIcon,
   ReceiptIcon,
   RotateCcwIcon,
   SettingsIcon,
   ShieldIcon,
+  SunIcon,
+  TrendingUpIcon,
   UsersIcon,
   WifiOffIcon,
 } from './Icons';
+
+const COLLAPSE_STORAGE_KEY = 'kanaku_pos_sidebar_collapsed_v1';
 
 function formatRoleLabel(role) {
   if (role === 'admin') return 'Owner / Admin';
@@ -37,8 +45,18 @@ export default function Sidebar({
   isOnline,
   lowStockCount,
   onLogout,
+  theme = 'light',
+  onToggleTheme,
+  pwModalTrigger = 0,
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(COLLAPSE_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [pwModalOpen, setPwModalOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -47,36 +65,85 @@ export default function Sidebar({
   const [pwError, setPwError] = useState('');
   const [pwSuccess, setPwSuccess] = useState('');
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(COLLAPSE_STORAGE_KEY, String(collapsed));
+    } catch {
+      // ignore
+    }
+  }, [collapsed]);
+
+  useEffect(() => {
+    if (pwModalTrigger > 0) {
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setPwError('');
+      setPwSuccess('');
+      setDrawerOpen(false);
+      setPwModalOpen(true);
+    }
+  }, [pwModalTrigger]);
+
   const role = userProfile?.role || 'cashier';
   const isAdmin = role === 'admin';
   const canManageInventory = role === 'admin' || role === 'manager';
 
-  // Exact navigation order:
-  // admin -> all; manager -> Billing..Reports; cashier -> Billing, Returns, Bills
-  const navItems = [
-    { id: 'billing', label: 'Billing', icon: <CartIcon size={20} />, show: true },
-    { id: 'returns', label: 'Returns', icon: <RotateCcwIcon size={20} />, show: true },
-    { id: 'products', label: 'Products', icon: <BoxIcon size={20} />, show: canManageInventory },
-    {
-      id: 'stock',
-      label: 'Stock In',
-      icon: <LayersIcon size={20} />,
-      badge: lowStockCount > 0 ? lowStockCount : null,
-      show: canManageInventory,
-    },
-    { id: 'labels', label: 'Barcode Labels', icon: <BarcodeIcon size={20} />, show: canManageInventory },
-    { id: 'bills', label: 'Bills', icon: <ReceiptIcon size={20} />, show: true },
-    { id: 'customers', label: 'Customers', icon: <UsersIcon size={20} />, show: canManageInventory },
-    { id: 'reports', label: 'Reports', icon: <ChartIcon size={20} />, show: canManageInventory },
-    { id: 'users', label: 'Users', icon: <ShieldIcon size={20} />, show: isAdmin },
-    { id: 'audit', label: 'Audit Log', icon: <ClipboardIcon size={20} />, show: isAdmin },
-    { id: 'settings', label: 'Settings', icon: <SettingsIcon size={20} />, show: isAdmin },
-  ].filter((item) => item.show);
+  const navGroups = useMemo(
+    () =>
+      [
+        {
+          group: 'Sales',
+          items: [
+            { id: 'billing', label: 'Billing', icon: <CartIcon size={20} />, show: true },
+            { id: 'returns', label: 'Returns', icon: <RotateCcwIcon size={20} />, show: true },
+            { id: 'bills', label: 'Bills', icon: <ReceiptIcon size={20} />, show: true },
+          ],
+        },
+        {
+          group: 'Catalog',
+          items: [
+            { id: 'products', label: 'Products', icon: <BoxIcon size={20} />, show: canManageInventory },
+            { id: 'labels', label: 'Barcode Labels', icon: <BarcodeIcon size={20} />, show: canManageInventory },
+            {
+              id: 'stock',
+              label: 'Stock In',
+              icon: <LayersIcon size={20} />,
+              badge: lowStockCount > 0 ? lowStockCount : null,
+              show: canManageInventory,
+            },
+          ],
+        },
+        {
+          group: 'People',
+          items: [
+            { id: 'customers', label: 'Customers', icon: <UsersIcon size={20} />, show: canManageInventory },
+          ],
+        },
+        {
+          group: 'Insights',
+          items: [
+            { id: 'dashboard', label: 'Dashboard', icon: <TrendingUpIcon size={20} />, show: canManageInventory },
+            { id: 'reports', label: 'Reports', icon: <ChartIcon size={20} />, show: canManageInventory },
+          ],
+        },
+        {
+          group: 'Admin',
+          items: [
+            { id: 'users', label: 'Users', icon: <ShieldIcon size={20} />, show: isAdmin },
+            { id: 'audit', label: 'Audit Log', icon: <ClipboardIcon size={20} />, show: isAdmin },
+            { id: 'settings', label: 'Settings', icon: <SettingsIcon size={20} />, show: isAdmin },
+          ],
+        },
+      ]
+        .map((grp) => ({ ...grp, items: grp.items.filter((i) => i.show) }))
+        .filter((grp) => grp.items.length > 0),
+    [canManageInventory, isAdmin, lowStockCount]
+  );
 
   const initials = (userProfile?.name || 'Staff').slice(0, 1).toUpperCase();
   const displayShopName = (shopName || '').trim() || BRAND.defaultShopName;
-  const shortShopName = (shopName || BRAND.name).trim();
-  const isMoreActive = canManageInventory && !['billing', 'returns', 'bills'].includes(activePage);
+  const isMoreActive = canManageInventory && !['dashboard', 'billing', 'bills'].includes(activePage);
   const roleLabel = formatRoleLabel(role);
 
   function openChangePassword() {
@@ -126,79 +193,131 @@ export default function Sidebar({
 
   return (
     <>
-      {/* Desktop Sidebar (unchanged above 768px) */}
-      <aside className="sidebar no-print">
+      {/* Desktop Collapsible Grouped Sidebar */}
+      <aside className={`sidebar no-print ${collapsed ? 'is-collapsed' : ''}`}>
         <div className="sidebar-brand">
-          <div className="sidebar-logo-pill">
-            <img
-              src={BRAND.logos.en}
-              alt={BRAND.name}
-              className="sidebar-logo-img"
-            />
-          </div>
-          <div style={{ padding: '0 4px' }}>
-            <div className="sidebar-shop-name">{displayShopName}</div>
-            <div className="sidebar-shop-sub">{BRAND.tagline}</div>
-          </div>
+          {!collapsed ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <div className="sidebar-logo-pill" style={{ flex: 1 }}>
+                <img
+                  src={BRAND.logos.en}
+                  alt={BRAND.name}
+                  className="sidebar-logo-img"
+                />
+              </div>
+              <button
+                type="button"
+                className="sidebar-collapse-btn"
+                title="Collapse sidebar"
+                aria-label="Collapse sidebar"
+                onClick={() => setCollapsed(true)}
+              >
+                <PanelLeftCloseIcon size={17} />
+              </button>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
+              <div className="sidebar-logo" title={BRAND.name}>
+                <img
+                  src={BRAND.logos.icon}
+                  alt={BRAND.name}
+                  style={{ width: 28, height: 28, objectFit: 'contain' }}
+                />
+              </div>
+              <button
+                type="button"
+                className="sidebar-collapse-btn"
+                title="Expand sidebar"
+                aria-label="Expand sidebar"
+                onClick={() => setCollapsed(false)}
+              >
+                <PanelLeftOpenIcon size={17} />
+              </button>
+            </div>
+          )}
+
+          {!collapsed && (
+            <div style={{ padding: '0 4px' }}>
+              <div className="sidebar-shop-name">{displayShopName}</div>
+              <div className="sidebar-shop-sub">{BRAND.tagline}</div>
+            </div>
+          )}
         </div>
 
         {!isOnline && (
           <div
             className="badge badge-warning"
-            style={{ marginBottom: 12, justifyContent: 'center', padding: '8px 10px' }}
+            style={{ marginBottom: 12, justifyContent: 'center', padding: collapsed ? '6px' : '8px 10px' }}
             role="status"
+            title="Offline — Cart Saved Locally"
           >
             <WifiOffIcon size={16} />
-            <span>Offline — Cart Saved Locally</span>
+            {!collapsed && <span>Offline — Cart Saved</span>}
           </div>
         )}
 
         <nav className="sidebar-nav" aria-label="Main Navigation">
-          {navItems.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`nav-item ${activePage === item.id ? 'active' : ''}`}
-              onClick={() => onNavigate(item.id)}
-            >
-              {item.icon}
-              <span style={{ flex: 1 }}>{item.label}</span>
-              {item.badge != null && (
-                <span
-                  className="badge badge-warning"
-                  style={{ fontSize: '0.75rem', padding: '2px 8px' }}
+          {navGroups.map((grp) => (
+            <div key={grp.group} className="sidebar-group">
+              {!collapsed && <div className="sidebar-group-label">{grp.group}</div>}
+              {grp.items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  title={collapsed ? item.label : undefined}
+                  className={`nav-item ${activePage === item.id ? 'active' : ''}`}
+                  onClick={() => onNavigate(item.id)}
                 >
-                  {item.badge}
-                </span>
-              )}
-            </button>
+                  {item.icon}
+                  {!collapsed && <span style={{ flex: 1 }}>{item.label}</span>}
+                  {!collapsed && item.badge != null && (
+                    <span
+                      className="badge badge-warning"
+                      style={{ fontSize: '0.75rem', padding: '2px 8px' }}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
 
         <div className="sidebar-footer">
-          <div className="user-card">
+          <div className="user-card" title={collapsed ? `${userProfile?.name || 'Staff'} (${roleLabel})` : undefined}>
             <div className="user-avatar">{initials}</div>
-            <div style={{ minWidth: 0 }}>
-              <div className="user-name" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {userProfile?.name || (userProfile?.role === 'admin' ? 'Shop Owner' : 'Billing Counter')}
+            {!collapsed && (
+              <div style={{ minWidth: 0 }}>
+                <div className="user-name" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {userProfile?.name || (userProfile?.role === 'admin' ? 'Shop Owner' : 'Billing Counter')}
+                </div>
+                <div className="user-role">{roleLabel}</div>
               </div>
-              <div className="user-role">{roleLabel}</div>
-            </div>
+            )}
           </div>
+          {!collapsed && (
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              style={{ justifyContent: 'flex-start', minHeight: 36, fontSize: '0.84rem' }}
+              onClick={openChangePassword}
+            >
+              <KeyIcon size={15} />
+              <span>Change my password</span>
+            </button>
+          )}
           <button
             type="button"
-            className="btn btn-sm btn-ghost"
-            style={{ justifyContent: 'flex-start', minHeight: 36, fontSize: '0.84rem' }}
-            onClick={openChangePassword}
+            className="btn btn-outline"
+            title={collapsed ? 'Logout' : undefined}
+            onClick={onLogout}
+            style={collapsed ? { padding: 0, justifyContent: 'center' } : undefined}
           >
-            <KeyIcon size={15} />
-            <span>Change my password</span>
-          </button>
-          <button type="button" className="btn btn-outline" onClick={onLogout}>
             <LogoutIcon size={18} />
-            <span>Logout</span>
+            {!collapsed && <span>Logout</span>}
           </button>
-          <div className="brand-copyright">{BRAND.copyright}</div>
+          {!collapsed && <div className="brand-copyright">{BRAND.copyright}</div>}
         </div>
       </aside>
 
@@ -219,15 +338,26 @@ export default function Sidebar({
             </span>
           )}
         </div>
-        <button
-          type="button"
-          className="mobile-menu-btn"
-          aria-label="Open menu"
-          aria-expanded={drawerOpen}
-          onClick={() => setDrawerOpen(true)}
-        >
-          <MenuIcon size={22} />
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <button
+            type="button"
+            className="mobile-menu-btn"
+            style={{ width: 36, height: 36 }}
+            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            onClick={onToggleTheme}
+          >
+            {theme === 'dark' ? <SunIcon size={18} /> : <MoonIcon size={18} />}
+          </button>
+          <button
+            type="button"
+            className="mobile-menu-btn"
+            aria-label="Open menu"
+            aria-expanded={drawerOpen}
+            onClick={() => setDrawerOpen(true)}
+          >
+            <MenuIcon size={22} />
+          </button>
+        </div>
       </header>
 
       {/* Mobile Slide-In Drawer */}
@@ -266,24 +396,29 @@ export default function Sidebar({
             </div>
 
             <div className="mobile-drawer-links">
-              {navItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`nav-item ${activePage === item.id ? 'active' : ''}`}
-                  onClick={() => handleMobileNav(item.id)}
-                >
-                  {item.icon}
-                  <span style={{ flex: 1 }}>{item.label}</span>
-                  {item.badge != null && (
-                    <span
-                      className="badge badge-warning"
-                      style={{ fontSize: '0.75rem', padding: '2px 8px' }}
+              {navGroups.map((grp) => (
+                <div key={grp.group} className="sidebar-group">
+                  <div className="sidebar-group-label">{grp.group}</div>
+                  {grp.items.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`nav-item ${activePage === item.id ? 'active' : ''}`}
+                      onClick={() => handleMobileNav(item.id)}
                     >
-                      {item.badge}
-                    </span>
-                  )}
-                </button>
+                      {item.icon}
+                      <span style={{ flex: 1 }}>{item.label}</span>
+                      {item.badge != null && (
+                        <span
+                          className="badge badge-warning"
+                          style={{ fontSize: '0.75rem', padding: '2px 8px' }}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
               ))}
             </div>
 
@@ -328,39 +463,68 @@ export default function Sidebar({
         className={`mobile-bottom-nav no-print ${canManageInventory ? 'cols-4' : 'cols-3'}`}
         aria-label="Quick Navigation"
       >
-        <button
-          type="button"
-          className={`bottom-nav-item ${activePage === 'billing' ? 'active' : ''}`}
-          onClick={() => handleMobileNav('billing')}
-        >
-          <CartIcon size={20} />
-          <span>Billing</span>
-        </button>
-        <button
-          type="button"
-          className={`bottom-nav-item ${activePage === 'returns' ? 'active' : ''}`}
-          onClick={() => handleMobileNav('returns')}
-        >
-          <RotateCcwIcon size={20} />
-          <span>Returns</span>
-        </button>
-        <button
-          type="button"
-          className={`bottom-nav-item ${activePage === 'bills' ? 'active' : ''}`}
-          onClick={() => handleMobileNav('bills')}
-        >
-          <ReceiptIcon size={20} />
-          <span>Bills</span>
-        </button>
-        {canManageInventory && (
-          <button
-            type="button"
-            className={`bottom-nav-item ${isMoreActive || drawerOpen ? 'active' : ''}`}
-            onClick={() => setDrawerOpen(true)}
-          >
-            <MoreIcon size={20} />
-            <span>More</span>
-          </button>
+        {canManageInventory ? (
+          <>
+            <button
+              type="button"
+              className={`bottom-nav-item ${activePage === 'dashboard' ? 'active' : ''}`}
+              onClick={() => handleMobileNav('dashboard')}
+            >
+              <HomeIcon size={20} />
+              <span>Home</span>
+            </button>
+            <button
+              type="button"
+              className={`bottom-nav-item ${activePage === 'billing' ? 'active' : ''}`}
+              onClick={() => handleMobileNav('billing')}
+            >
+              <CartIcon size={20} />
+              <span>Billing</span>
+            </button>
+            <button
+              type="button"
+              className={`bottom-nav-item ${activePage === 'bills' ? 'active' : ''}`}
+              onClick={() => handleMobileNav('bills')}
+            >
+              <ReceiptIcon size={20} />
+              <span>Bills</span>
+            </button>
+            <button
+              type="button"
+              className={`bottom-nav-item ${isMoreActive || drawerOpen ? 'active' : ''}`}
+              onClick={() => setDrawerOpen(true)}
+            >
+              <MoreIcon size={20} />
+              <span>More</span>
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              className={`bottom-nav-item ${activePage === 'billing' ? 'active' : ''}`}
+              onClick={() => handleMobileNav('billing')}
+            >
+              <CartIcon size={20} />
+              <span>Billing</span>
+            </button>
+            <button
+              type="button"
+              className={`bottom-nav-item ${activePage === 'returns' ? 'active' : ''}`}
+              onClick={() => handleMobileNav('returns')}
+            >
+              <RotateCcwIcon size={20} />
+              <span>Returns</span>
+            </button>
+            <button
+              type="button"
+              className={`bottom-nav-item ${activePage === 'bills' ? 'active' : ''}`}
+              onClick={() => handleMobileNav('bills')}
+            >
+              <ReceiptIcon size={20} />
+              <span>Bills</span>
+            </button>
+          </>
         )}
       </nav>
 

@@ -666,7 +666,7 @@ export default function SettingsPage({
                 margin: 0,
                 padding: 12,
                 borderRadius: 10,
-                background: '#f8fafc',
+                background: 'var(--color-surface-subtle)',
                 border: '1px solid var(--color-border)',
                 fontSize: '0.84rem',
                 overflowX: 'auto',

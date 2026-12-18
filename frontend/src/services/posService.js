@@ -9,6 +9,7 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  Timestamp,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -1580,4 +1581,445 @@ export async function seedDemoDataInFirestore({ staff }) {
   }
 
   return { productsAdded, customersAdded, returnsAdded: 0 };
+}
+
+// =========================================================================
+// Dashboard Analytics (Date-Range Queries + Session In-Memory Cache)
+// =========================================================================
+
+let _dashSessionCache = null;
+
+export function invalidateDashboardCache() {
+  _dashSessionCache = null;
+}
+
+function shiftIstDateKey(dateKey, deltaDays) {
+  const base = new Date(`${dateKey}T12:00:00+05:30`);
+  base.setTime(base.getTime() + deltaDays * 86400000);
+  return toIstDateKey(base);
+}
+
+function toIstHour(ts) {
+  if (!ts) return 12;
+  const date = typeof ts?.toDate === 'function' ? ts.toDate() : new Date(ts);
+  if (Number.isNaN(date.getTime())) return 12;
+  const hStr = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    hour12: false,
+  }).format(date);
+  return Math.max(0, Math.min(23, parseInt(hStr, 10) || 0));
+}
+
+function toIstWeekday(dateKey) {
+  const dt = new Date(`${dateKey}T12:00:00+05:30`);
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'long',
+  }).format(dt);
+}
+
+function calcTrendPct(current, previous) {
+  const cur = Number(current || 0);
+  const prev = Number(previous || 0);
+  if (prev <= 0) return cur > 0 ? 100 : 0;
+  return Math.round(((cur - prev) / prev) * 100);
+}
+
+export async function fetchDashboardAnalytics({
+  rangeKey = '7d',
+  customStart = '',
+  customEnd = '',
+  productsHint = null,
+  forceRefresh = false,
+} = {}) {
+  const todayKey = toIstDateKey(new Date());
+  let curStart = todayKey;
+  let curEnd = todayKey;
+
+  if (rangeKey === 'today') {
+    curStart = todayKey;
+    curEnd = todayKey;
+  } else if (rangeKey === '7d') {
+    curStart = shiftIstDateKey(todayKey, -6);
+    curEnd = todayKey;
+  } else if (rangeKey === '30d') {
+    curStart = shiftIstDateKey(todayKey, -29);
+    curEnd = todayKey;
+  } else if (rangeKey === 'custom') {
+    curStart = customStart || todayKey;
+    curEnd = customEnd || curStart;
+    if (curStart > curEnd) {
+      const tmp = curStart;
+      curStart = curEnd;
+      curEnd = tmp;
+    }
+  }
+
+  const startMs = new Date(`${curStart}T00:00:00+05:30`).getTime();
+  const endMs = new Date(`${curEnd}T00:00:00+05:30`).getTime();
+  const spanDays = Math.max(1, Math.round((endMs - startMs) / 86400000) + 1);
+  const prevEnd = shiftIstDateKey(curStart, -1);
+  const prevStart = shiftIstDateKey(prevEnd, -(spanDays - 1));
+
+  // Query only needed window (covering previous period + 30d Smart Insights)
+  const insightsStart = shiftIstDateKey(todayKey, -29);
+  const earliestKey = [prevStart, insightsStart].sort()[0];
+
+  const nowMs = Date.now();
+  const canReuseCache =
+    !forceRefresh &&
+    _dashSessionCache &&
+    nowMs - _dashSessionCache.fetchedAt < 60000 &&
+    _dashSessionCache.startKey <= earliestKey;
+
+  let billsList;
+  let productList;
+
+  if (canReuseCache) {
+    billsList = _dashSessionCache.bills;
+    productList = productsHint || _dashSessionCache.products;
+  } else {
+    const earliestTs = Timestamp.fromDate(new Date(`${earliestKey}T00:00:00+05:30`));
+    const [billsSnap, productsSnap] = await Promise.all([
+      getDocs(
+        query(
+          collection(db, 'bills'),
+          where('createdAt', '>=', earliestTs),
+          orderBy('createdAt', 'desc'),
+          limit(2500)
+        )
+      ),
+      productsHint ? Promise.resolve(null) : getDocs(collection(db, 'products')),
+    ]);
+
+    billsList = billsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    productList = productsHint || productsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    _dashSessionCache = {
+      fetchedAt: nowMs,
+      startKey: earliestKey,
+      bills: billsList,
+      products: productList,
+    };
+  }
+
+  const productCostMap = new Map();
+  for (const p of productList) {
+    productCostMap.set(p.id, Number(p.costPrice || 0));
+  }
+
+  const isHourly = curStart === curEnd;
+  const chartMap = new Map();
+  if (isHourly) {
+    for (let h = 8; h <= 22; h += 1) {
+      const label = `${String(h).padStart(2, '0')}:00`;
+      chartMap.set(h, { key: label, label, sales: 0, bills: 0 });
+    }
+  } else {
+    for (let i = 0; i < spanDays && i <= 90; i += 1) {
+      const dk = shiftIstDateKey(curStart, i);
+      const label = dk.slice(5);
+      chartMap.set(dk, { key: dk, label, sales: 0, bills: 0 });
+    }
+  }
+
+  let totalSales = 0;
+  let billsCount = 0;
+  let cancelledCount = 0;
+  let estimatedProfit = 0;
+  let costedRevenue = 0;
+  const customersSet = new Set();
+
+  let prevTotalSales = 0;
+  let prevBillsCount = 0;
+  let prevEstimatedProfit = 0;
+  const prevCustomersSet = new Set();
+
+  const paymentBreakdown = { Cash: 0, UPI: 0, Card: 0, Split: 0 };
+  const categoryMap = new Map();
+  const productPerfMap = new Map();
+  const recentInvoices = [];
+
+  const last7Start = shiftIstDateKey(todayKey, -6);
+  const prior7Start = shiftIstDateKey(todayKey, -13);
+  const prior7End = shiftIstDateKey(todayKey, -7);
+  const prod30Sold = new Map();
+  const daySales14 = new Map();
+  const catLast7 = new Map();
+  const catPrior7 = new Map();
+
+  for (const bill of billsList) {
+    const dKey = toIstDateKey(bill.createdAt || bill.createdAtIso);
+    if (!dKey) continue;
+    const total = Number(bill.total || 0);
+    const isCancelled = bill.status === 'Cancelled';
+    const inCurrent = dKey >= curStart && dKey <= curEnd;
+    const inPrev = dKey >= prevStart && dKey <= prevEnd;
+
+    if (inCurrent && recentInvoices.length < 8) {
+      recentInvoices.push(bill);
+    }
+
+    if (isCancelled) {
+      if (inCurrent) cancelledCount += 1;
+      continue;
+    }
+
+    if (dKey >= insightsStart && dKey <= todayKey) {
+      if (dKey >= prior7Start) {
+        const ds = daySales14.get(dKey) || { date: dKey, sales: 0, bills: 0 };
+        ds.sales = round2(ds.sales + total);
+        ds.bills += 1;
+        daySales14.set(dKey, ds);
+      }
+      for (const item of bill.items || []) {
+        const pid = String(item.productId || '');
+        const qty = Number(item.qty || 0);
+        const rev = Number(item.netPaidTotal ?? item.lineTotal ?? item.lineSubtotal ?? 0);
+        const cat = String(item.category || 'Other');
+        if (pid) {
+          prod30Sold.set(pid, (prod30Sold.get(pid) || 0) + qty);
+        }
+        if (dKey >= last7Start) {
+          catLast7.set(cat, round2((catLast7.get(cat) || 0) + rev));
+        } else if (dKey >= prior7Start && dKey <= prior7End) {
+          catPrior7.set(cat, round2((catPrior7.get(cat) || 0) + rev));
+        }
+      }
+    }
+
+    const custKey = String(bill.customerMobile || bill.customerId || `walkin-${bill.id}`);
+
+    let billProfit = 0;
+    let billCostedRev = 0;
+    for (const item of bill.items || []) {
+      const qty = Number(item.qty || 0);
+      const rev = Number(item.netPaidTotal ?? item.lineTotal ?? item.lineSubtotal ?? 0);
+      const cost = Number(productCostMap.get(item.productId) || item.costPrice || 0);
+      if (cost > 0 && qty > 0) {
+        billProfit = round2(billProfit + (rev - cost * qty));
+        billCostedRev = round2(billCostedRev + rev);
+      }
+    }
+
+    if (inCurrent) {
+      totalSales = round2(totalSales + total);
+      billsCount += 1;
+      estimatedProfit = round2(estimatedProfit + billProfit);
+      costedRevenue = round2(costedRevenue + billCostedRev);
+      customersSet.add(custKey);
+
+      if (isHourly) {
+        const h = toIstHour(bill.createdAt || bill.createdAtIso);
+        const bucket = chartMap.get(h) || { key: `${h}:00`, label: `${String(h).padStart(2, '0')}:00`, sales: 0, bills: 0 };
+        bucket.sales = round2(bucket.sales + total);
+        bucket.bills += 1;
+        chartMap.set(h, bucket);
+      } else if (chartMap.has(dKey)) {
+        const bucket = chartMap.get(dKey);
+        bucket.sales = round2(bucket.sales + total);
+        bucket.bills += 1;
+      }
+
+      if (Array.isArray(bill.payments) && bill.payments.length > 1) {
+        paymentBreakdown.Split = round2(paymentBreakdown.Split + total);
+      } else if (Array.isArray(bill.payments) && bill.payments.length === 1) {
+        const mode = String(bill.payments[0].mode || 'Cash');
+        if (mode in paymentBreakdown) {
+          paymentBreakdown[mode] = round2(paymentBreakdown[mode] + total);
+        }
+      } else {
+        const mode = String(bill.paymentMode || 'Cash');
+        if (mode.toLowerCase().includes('split')) {
+          paymentBreakdown.Split = round2(paymentBreakdown.Split + total);
+        } else if (mode in paymentBreakdown) {
+          paymentBreakdown[mode] = round2(paymentBreakdown[mode] + total);
+        } else {
+          paymentBreakdown.Cash = round2(paymentBreakdown.Cash + total);
+        }
+      }
+
+      for (const item of bill.items || []) {
+        const pid = String(item.productId || item.name || 'item');
+        const qty = Number(item.qty || 0);
+        const rev = Number(item.netPaidTotal ?? item.lineTotal ?? item.lineSubtotal ?? 0);
+        const cat = String(item.category || 'Other');
+
+        const pEntry = productPerfMap.get(pid) || {
+          productId: pid,
+          name: String(item.name || 'Product'),
+          category: cat,
+          qtySold: 0,
+          revenue: 0,
+        };
+        pEntry.qtySold += qty;
+        pEntry.revenue = round2(pEntry.revenue + rev);
+        productPerfMap.set(pid, pEntry);
+
+        const cEntry = categoryMap.get(cat) || { category: cat, qtySold: 0, revenue: 0 };
+        cEntry.qtySold += qty;
+        cEntry.revenue = round2(cEntry.revenue + rev);
+        categoryMap.set(cat, cEntry);
+      }
+    } else if (inPrev) {
+      prevTotalSales = round2(prevTotalSales + total);
+      prevBillsCount += 1;
+      prevEstimatedProfit = round2(prevEstimatedProfit + billProfit);
+      prevCustomersSet.add(custKey);
+    }
+  }
+
+  const allPerf = Array.from(productPerfMap.values());
+  const topProductsByRevenue = [...allPerf]
+    .sort((a, b) => b.revenue - a.revenue || b.qtySold - a.qtySold)
+    .slice(0, 5);
+  const topProductsByQty = [...allPerf]
+    .sort((a, b) => b.qtySold - a.qtySold || b.revenue - a.revenue)
+    .slice(0, 5);
+
+  const categoryBreakdown = Array.from(categoryMap.values())
+    .sort((a, b) => b.revenue - a.revenue)
+    .slice(0, 6);
+
+  const lowStockItems = productList
+    .filter((p) => Number(p.stock || 0) <= Number(p.lowStockLevel ?? 5))
+    .map((p) => ({
+      id: p.id,
+      name: String(p.name || ''),
+      category: String(p.category || ''),
+      size: String(p.size || ''),
+      stock: Number(p.stock || 0),
+      lowStockLevel: Number(p.lowStockLevel ?? 5),
+    }))
+    .sort((a, b) => a.stock - b.stock);
+
+  const smartInsights = [];
+  if (lowStockItems.length > 0) {
+    const withVelocity = lowStockItems
+      .map((it) => ({ ...it, sold30: prod30Sold.get(it.id) || 0 }))
+      .sort((a, b) => b.sold30 - a.sold30 || a.stock - b.stock);
+    const focus = withVelocity[0];
+    if (focus.sold30 > 0) {
+      const perDay = Math.max(0.1, round2(focus.sold30 / 30));
+      smartInsights.push({
+        type: 'warning',
+        text: `${focus.name}: only ${focus.stock} left, sells about ${perDay.toFixed(1)} per day`,
+        actionPage: 'stock',
+        actionLabel: 'Stock In',
+      });
+    } else {
+      smartInsights.push({
+        type: 'warning',
+        text: `${lowStockItems.length} product${lowStockItems.length === 1 ? ' is' : 's are'} at or below alert stock (${focus.name}: ${focus.stock} left)`,
+        actionPage: 'stock',
+        actionLabel: 'Stock In',
+      });
+    }
+  }
+
+  const bestDay = Array.from(daySales14.values()).sort((a, b) => b.sales - a.sales)[0];
+  if (bestDay && bestDay.sales > 0) {
+    smartInsights.push({
+      type: 'success',
+      text: `Best day recently: ${toIstWeekday(bestDay.date)} (${bestDay.bills} bills)`,
+      metaAmount: bestDay.sales,
+      actionPage: 'bills',
+      actionLabel: 'View Bills',
+    });
+  }
+
+  let topMomentum = null;
+  for (const [cat, curAmt] of catLast7.entries()) {
+    const prevAmt = catPrior7.get(cat) || 0;
+    if (prevAmt > 0 && curAmt > 0) {
+      const pct = Math.round(((curAmt - prevAmt) / prevAmt) * 100);
+      if (!topMomentum || Math.abs(pct) > Math.abs(topMomentum.pct)) {
+        topMomentum = { cat, pct };
+      }
+    }
+  }
+  if (topMomentum && topMomentum.pct !== 0) {
+    const dir = topMomentum.pct > 0 ? `up ${topMomentum.pct}%` : `down ${Math.abs(topMomentum.pct)}%`;
+    smartInsights.push({
+      type: topMomentum.pct > 0 ? 'success' : 'info',
+      text: `${topMomentum.cat} sales are ${dir} vs previous week`,
+      actionPage: 'reports',
+      actionLabel: 'Reports',
+    });
+  } else if (categoryBreakdown[0]) {
+    smartInsights.push({
+      type: 'info',
+      text: `Top category in this period: ${categoryBreakdown[0].category} (${categoryBreakdown[0].qtySold} units sold)`,
+      actionPage: 'reports',
+      actionLabel: 'Reports',
+    });
+  }
+
+  const slowCount = productList.filter(
+    (p) => Number(p.stock || 0) > 0 && (prod30Sold.get(p.id) || 0) === 0
+  ).length;
+  if (slowCount > 0) {
+    smartInsights.push({
+      type: 'info',
+      text: `${slowCount} in-stock product${slowCount === 1 ? ' has' : 's have'} not sold in 30 days`,
+      actionPage: 'products',
+      actionLabel: 'Products',
+    });
+  }
+
+  if (billsCount > 0 && smartInsights.length < 4) {
+    const avgBill = round2(totalSales / billsCount);
+    smartInsights.push({
+      type: 'info',
+      text: `Average bill value is ₹${avgBill.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} across ${billsCount} paid bills`,
+      actionPage: 'billing',
+      actionLabel: 'New Bill',
+    });
+  }
+
+  const salesSeries = Array.from(chartMap.entries())
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .map(([, val]) => val);
+
+  const todaySalesSummary = Array.from(daySales14.values()).find((d) => d.date === todayKey) || {
+    date: todayKey,
+    sales: 0,
+    bills: 0,
+  };
+
+  return {
+    rangeKey,
+    curStart,
+    curEnd,
+    isHourly,
+    kpis: {
+      totalSales,
+      prevTotalSales,
+      salesTrendPct: calcTrendPct(totalSales, prevTotalSales),
+      billsCount,
+      prevBillsCount,
+      billsTrendPct: calcTrendPct(billsCount, prevBillsCount),
+      cancelledCount,
+      customersCount: customersSet.size,
+      prevCustomersCount: prevCustomersSet.size,
+      customersTrendPct: calcTrendPct(customersSet.size, prevCustomersSet.size),
+      estimatedProfit,
+      prevEstimatedProfit,
+      profitTrendPct: calcTrendPct(estimatedProfit, prevEstimatedProfit),
+      profitCoveragePct: totalSales > 0 ? Math.min(100, Math.round((costedRevenue / totalSales) * 100)) : 0,
+    },
+    salesSeries,
+    topProductsByRevenue,
+    topProductsByQty,
+    paymentBreakdown,
+    categoryBreakdown,
+    recentInvoices,
+    lowStockItems,
+    smartInsights: smartInsights.slice(0, 5),
+    todaySummary: todaySalesSummary,
+    last7Sparkline: Array.from({ length: 7 }, (_, idx) => {
+      const dk = shiftIstDateKey(todayKey, idx - 6);
+      return daySales14.get(dk)?.sales || 0;
+    }),
+  };
 }
