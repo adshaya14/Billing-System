@@ -37,7 +37,350 @@ import {
 const CART_STORAGE_KEY = 'stepstyle_pos_cart_v1';
 const BEEP_STORAGE_KEY = 'stepstyle_pos_beep_v1';
 const AUTO_PRINT_STORAGE_KEY = 'stepstyle_pos_auto_print_v1';
+const INPUT_MODE_STORAGE_KEY = 'kanaku_pos_billing_input_mode_v1';
 const CASH_NOTE_VALUES = [10, 20, 50, 100, 200, 500, 2000];
+const MAX_SEARCH_RESULTS = 10;
+const MAX_RECENT_SESSION_ITEMS = 8;
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function normalizeQuery(str) {
+  return String(str || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function buildProductSearchIndex(products) {
+  return (products || []).map((p) => {
+    const barcodeNorm = String(p.barcode || '').trim().toLowerCase();
+    return {
+      product: p,
+      nameNorm: String(p.name || '').toLowerCase(),
+      brandNorm: String(p.brand || '').toLowerCase(),
+      categoryNorm: String(p.category || '').toLowerCase(),
+      sizeNorm: String(p.size || '').toLowerCase(),
+      colorNorm: String(p.color || '').toLowerCase(),
+      barcodeNorm,
+      barcodeTail6: barcodeNorm.slice(-6),
+    };
+  });
+}
+
+function rankAndFilterProducts(indexEntries, rawQuery, limit = MAX_SEARCH_RESULTS) {
+  const normalized = normalizeQuery(rawQuery);
+  if (!normalized) return [];
+  const tokens = normalized.split(' ').filter(Boolean);
+  if (tokens.length === 0) return [];
+
+  const matches = [];
+  for (let i = 0; i < indexEntries.length; i += 1) {
+    const e = indexEntries[i];
+    let allMatched = true;
+    let allInName = true;
+
+    for (let t = 0; t < tokens.length; t += 1) {
+      const tok = tokens[t];
+      const inName = e.nameNorm.includes(tok);
+      if (!inName) allInName = false;
+      const inBarcodeTail = tok.length >= 4 && e.barcodeTail6.includes(tok);
+      const exactBarcode = tok.length >= 4 && e.barcodeNorm === tok;
+      const matched =
+        inName ||
+        e.brandNorm.includes(tok) ||
+        e.categoryNorm.includes(tok) ||
+        e.sizeNorm.includes(tok) ||
+        e.colorNorm.includes(tok) ||
+        inBarcodeTail ||
+        exactBarcode;
+      if (!matched) {
+        allMatched = false;
+        break;
+      }
+    }
+    if (!allMatched) continue;
+
+    let rank = 2;
+    if (e.nameNorm.startsWith(normalized)) {
+      rank = 0;
+    } else if (e.nameNorm.includes(normalized) || allInName) {
+      rank = 1;
+    }
+
+    matches.push({ entry: e, rank });
+  }
+
+  matches.sort((a, b) => {
+    if (a.rank !== b.rank) return a.rank - b.rank;
+    const cmpName = a.entry.nameNorm.localeCompare(b.entry.nameNorm);
+    if (cmpName !== 0) return cmpName;
+    return a.entry.sizeNorm.localeCompare(b.entry.sizeNorm);
+  });
+
+  return matches.slice(0, limit).map((m) => m.entry.product);
+}
+
+function HighlightMatch({ text, queryText }) {
+  const source = String(text || '');
+  const tokens = normalizeQuery(queryText)
+    .split(' ')
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+  if (!source || tokens.length === 0) return source;
+  const pattern = new RegExp(`(${tokens.map(escapeRegExp).join('|')})`, 'gi');
+  const parts = source.split(pattern);
+  const tokenSet = new Set(tokens);
+  return parts.map((part, idx) =>
+    tokenSet.has(part.toLowerCase()) ? (
+      <mark key={`${idx}-${part}`} className="bs-highlight">
+        {part}
+      </mark>
+    ) : (
+      <React.Fragment key={`${idx}-${part}`}>{part}</React.Fragment>
+    )
+  );
+}
+
+const BILLING_SEARCH_STYLES = `
+.bs-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: -6px;
+  margin-bottom: 12px;
+}
+.bs-segmented {
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 3px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: 10px;
+  gap: 3px;
+}
+.bs-seg-btn {
+  min-height: 36px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-weight: 600;
+  font-size: 0.9rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.bs-seg-btn:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+.bs-seg-btn.is-active {
+  background: var(--color-primary);
+  color: #ffffff;
+}
+.bs-search-box {
+  position: relative;
+  overflow: visible;
+  z-index: 20;
+}
+.bs-search-input-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+.bs-search-input {
+  padding-right: 40px;
+}
+.bs-search-clear {
+  position: absolute;
+  right: 6px;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 1.2rem;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.bs-search-clear:hover {
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+.bs-results-panel {
+  margin-top: 10px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  max-height: 340px;
+  overflow-y: auto;
+  box-shadow: var(--shadow-sm);
+}
+.bs-results-header {
+  padding: 6px 12px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-secondary);
+  background: var(--color-bg);
+  border-bottom: 1px solid var(--color-border);
+}
+.bs-result-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  min-height: 54px;
+  border-bottom: 1px solid var(--color-border);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.bs-result-row:last-child {
+  border-bottom: none;
+}
+.bs-result-row:hover:not(.is-disabled),
+.bs-result-row.is-active:not(.is-disabled) {
+  background: var(--color-primary-soft);
+}
+.bs-result-row.is-active {
+  box-shadow: inset 3px 0 0 var(--color-primary);
+}
+.bs-result-row.is-disabled {
+  opacity: 0.56;
+  cursor: not-allowed;
+  background: var(--color-bg);
+}
+.bs-result-main {
+  flex: 1;
+  min-width: 0;
+}
+.bs-result-title {
+  font-weight: 600;
+  font-size: 0.95rem;
+  color: var(--color-text);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.bs-result-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+}
+.bs-cat-chip {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+.bs-in-cart-pill {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--color-primary);
+  color: #ffffff;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+.bs-result-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.bs-result-price-col {
+  text-align: right;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.bs-add-plus-btn {
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 10px;
+  font-size: 1.2rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.bs-highlight {
+  background: #fef08a;
+  color: inherit;
+  padding: 0 2px;
+  border-radius: 3px;
+}
+.bs-empty-box {
+  padding: 14px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 0.9rem;
+  color: var(--color-text-secondary);
+}
+.sr-only-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+@media (max-width: 767.98px) {
+  .bs-mode-row {
+    margin-top: 0;
+    margin-bottom: 0;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .bs-segmented {
+    width: 100%;
+  }
+  .bs-seg-btn {
+    min-height: 36px;
+    font-size: 0.86rem;
+    padding: 0 8px;
+  }
+  .bs-results-panel {
+    margin-top: 6px;
+    max-height: min(40dvh, 270px);
+    -webkit-overflow-scrolling: touch;
+  }
+  .bs-result-row {
+    min-height: 56px;
+    padding: 8px 10px;
+    gap: 8px;
+  }
+  .bs-result-title {
+    font-size: 0.9rem;
+  }
+}
+`;
 
 function getSmartCashSuggestions(total) {
   const t = round2(Number(total || 0));
@@ -472,9 +815,21 @@ export default function BillingPage({
   const [heldBills, setHeldBills] = useState([]);
   const [heldModalOpen, setHeldModalOpen] = useState(false);
 
-  // Modals: Search, Quick Add, Camera Scanner, Clear Cart, Admin Approval, View Saved Bill
-  const [searchModalOpen, setSearchModalOpen] = useState(false);
-  const [searchTerm, setSearchTerm] = useState('');
+  // Entry mode: Scan (default) vs Type-ahead Search
+  const [inputMode, setInputMode] = useState(() => {
+    try {
+      const saved = localStorage.getItem(INPUT_MODE_STORAGE_KEY);
+      return saved === 'search' ? 'search' : 'scan';
+    } catch {
+      return 'scan';
+    }
+  });
+  const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [activeResultIdx, setActiveResultIdx] = useState(0);
+  const [recentProductIds, setRecentProductIds] = useState([]);
+
+  // Modals: Quick Add, Camera Scanner, Clear Cart, Admin Approval, View Saved Bill
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [quickCategory, setQuickCategory] = useState('Shoes');
   const [quickName, setQuickName] = useState('');
@@ -496,11 +851,15 @@ export default function BillingPage({
   const [viewBillModal, setViewBillModal] = useState(null);
 
   const scanRef = useRef(null);
+  const searchInputRef = useRef(null);
+  const resultsListRef = useRef(null);
   const feedbackTimerRef = useRef(null);
   const highlightTimerRef = useRef(null);
   const toastTimerRef = useRef(null);
   const keyTimesRef = useRef([]);
   const pastedRef = useRef(false);
+  const searchKeyTimesRef = useRef([]);
+  const searchPastedRef = useRef(false);
   const lastScanRef = useRef({ code: '', time: 0 });
 
   const pricesIncludeGst = settings?.pricesIncludeGst !== false;
@@ -528,7 +887,6 @@ export default function BillingPage({
   }, [isAdmin, userProfile?.uid]);
 
   const anyModalOpen =
-    searchModalOpen ||
     quickAddOpen ||
     cameraOpen ||
     cancelConfirmOpen ||
@@ -540,9 +898,32 @@ export default function BillingPage({
   const focusScanBox = useCallback(() => {
     if (anyModalOpen) return;
     requestAnimationFrame(() => {
-      scanRef.current?.focus({ preventScroll: true });
+      if (inputMode === 'search') {
+        searchInputRef.current?.focus({ preventScroll: true });
+      } else {
+        scanRef.current?.focus({ preventScroll: true });
+      }
     });
-  }, [anyModalOpen]);
+  }, [anyModalOpen, inputMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(INPUT_MODE_STORAGE_KEY, inputMode);
+    } catch {
+      // ignore
+    }
+  }, [inputMode]);
+
+  useEffect(() => {
+    if (!searchQuery) {
+      setDebouncedQuery('');
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedQuery(searchQuery);
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
   useEffect(() => {
     try {
@@ -643,6 +1024,7 @@ export default function BillingPage({
       });
 
       setUndoStack((prev) => [...prev.slice(-29), { id: product.id, qtyAdded: qtyToAdd }]);
+      setRecentProductIds((prev) => [product.id, ...prev.filter((id) => id !== product.id)].slice(0, MAX_RECENT_SESSION_ITEMS));
       playSuccessBeep(beepEnabled);
       showScanFeedback(
         'success',
@@ -825,8 +1207,9 @@ export default function BillingPage({
     setQuickName('');
     setQuickPrice('');
     setQuickQty('1');
+    setSearchQuery('');
+    setDebouncedQuery('');
     setQuickAddOpen(false);
-    requestAnimationFrame(() => scanRef.current?.focus({ preventScroll: true }));
   }
 
   const totals = useMemo(
@@ -1232,13 +1615,175 @@ export default function BillingPage({
     setPaymentParts((prev) => prev.filter((_, i) => i !== idx));
   }, []);
 
-  // Keyboard shortcuts: F2 focus scan, F9 save & print, Ctrl+Z undo last scan
+  const searchIndex = useMemo(() => buildProductSearchIndex(products), [products]);
+
+  const cartQtyMap = useMemo(() => {
+    const map = new Map();
+    for (const item of cart) {
+      map.set(item.id, (map.get(item.id) || 0) + Number(item.qty || 0));
+    }
+    return map;
+  }, [cart]);
+
+  const recentSessionProducts = useMemo(() => {
+    if (recentProductIds.length === 0) return [];
+    const byId = new Map(products.map((p) => [p.id, p]));
+    return recentProductIds
+      .map((id) => byId.get(id))
+      .filter(Boolean)
+      .slice(0, MAX_RECENT_SESSION_ITEMS);
+  }, [products, recentProductIds]);
+
+  const filteredSearchProducts = useMemo(() => {
+    const trimmed = debouncedQuery.trim();
+    if (!trimmed) return recentSessionProducts;
+    return rankAndFilterProducts(searchIndex, trimmed, MAX_SEARCH_RESULTS);
+  }, [debouncedQuery, recentSessionProducts, searchIndex]);
+
+  useEffect(() => {
+    setActiveResultIdx(0);
+  }, [filteredSearchProducts, searchQuery, inputMode]);
+
+  useEffect(() => {
+    if (inputMode !== 'search' || !resultsListRef.current) return;
+    const activeEl = resultsListRef.current.querySelector(`[data-result-idx="${activeResultIdx}"]`);
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [activeResultIdx, inputMode]);
+
+  const switchInputMode = useCallback((nextMode, prefillText = '') => {
+    setInputMode(nextMode);
+    if (nextMode === 'search') {
+      if (typeof prefillText === 'string' && prefillText) {
+        setSearchQuery(prefillText);
+        setDebouncedQuery(prefillText);
+      }
+      searchKeyTimesRef.current = [];
+      searchPastedRef.current = false;
+      requestAnimationFrame(() => {
+        searchInputRef.current?.focus({ preventScroll: true });
+      });
+    } else {
+      setSearchQuery('');
+      setDebouncedQuery('');
+      requestAnimationFrame(() => {
+        scanRef.current?.focus({ preventScroll: true });
+      });
+    }
+  }, []);
+
+  const handleSelectSearchProduct = useCallback(
+    (product) => {
+      if (!product) return;
+      if (Number(product.stock || 0) <= 0) {
+        playErrorBeep(beepEnabled);
+        showScanFeedback('error', `${product.name} is out of stock.`);
+        requestAnimationFrame(() => {
+          searchInputRef.current?.focus({ preventScroll: true });
+        });
+        return;
+      }
+      addProductToCart(product, pendingQty, true);
+      setPendingQty(1);
+      setSearchQuery('');
+      setDebouncedQuery('');
+      setActiveResultIdx(0);
+      searchKeyTimesRef.current = [];
+      searchPastedRef.current = false;
+      requestAnimationFrame(() => {
+        searchInputRef.current?.focus({ preventScroll: true });
+      });
+    },
+    [addProductToCart, beepEnabled, pendingQty, showScanFeedback]
+  );
+
+  function handleSearchKeyDown(e) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (filteredSearchProducts.length > 0) {
+        setActiveResultIdx((prev) => (prev + 1) % filteredSearchProducts.length);
+      }
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (filteredSearchProducts.length > 0) {
+        setActiveResultIdx(
+          (prev) => (prev - 1 + filteredSearchProducts.length) % filteredSearchProducts.length
+        );
+      }
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      searchKeyTimesRef.current = [];
+      if (searchQuery.length > 0) {
+        setSearchQuery('');
+        setDebouncedQuery('');
+        setActiveResultIdx(0);
+      } else {
+        switchInputMode('scan');
+      }
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const times = searchKeyTimesRef.current;
+      const wasPasted = searchPastedRef.current;
+      const rawVal = searchQuery.trim();
+      searchKeyTimesRef.current = [];
+      searchPastedRef.current = false;
+
+      // USB barcode scanner burst detection while in Search mode
+      if (!wasPasted && times.length >= 6 && rawVal && !rawVal.includes(' ')) {
+        let totalGap = 0;
+        for (let i = 1; i < times.length; i += 1) {
+          totalGap += times[i] - times[i - 1];
+        }
+        const avgGap = totalGap / (times.length - 1);
+        if (avgGap <= 55) {
+          setSearchQuery('');
+          setDebouncedQuery('');
+          processScanCode(rawVal, true, true);
+          return;
+        }
+      }
+
+      const liveMatches = rawVal
+        ? rankAndFilterProducts(searchIndex, rawVal, MAX_SEARCH_RESULTS)
+        : recentSessionProducts;
+      const chosen = liveMatches[activeResultIdx] || liveMatches[0];
+      if (chosen) {
+        handleSelectSearchProduct(chosen);
+      }
+      return;
+    }
+    if (e.key.length === 1) {
+      searchKeyTimesRef.current.push(Date.now());
+      if (searchKeyTimesRef.current.length > 40) {
+        searchKeyTimesRef.current.shift();
+      }
+    }
+  }
+
+  // Keyboard shortcuts: F2 scan mode, F3 search mode, Esc back to scan, F9 save & print, Ctrl+Z undo
   useEffect(() => {
     function onKeyDown(e) {
       if (e.key === 'F2') {
         e.preventDefault();
-        setSearchModalOpen(false);
-        scanRef.current?.focus();
+        switchInputMode('scan');
+      } else if (e.key === 'F3') {
+        e.preventDefault();
+        switchInputMode('search');
+      } else if (e.key === 'Escape' && inputMode === 'search' && !anyModalOpen) {
+        e.preventDefault();
+        if (searchQuery.length > 0 && document.activeElement === searchInputRef.current) {
+          setSearchQuery('');
+          setDebouncedQuery('');
+          setActiveResultIdx(0);
+        } else {
+          switchInputMode('scan');
+        }
       } else if (e.key === 'F9') {
         e.preventDefault();
         if (!saving && cart.length > 0) {
@@ -1246,8 +1791,10 @@ export default function BillingPage({
         }
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         const activeTag = document.activeElement?.tagName?.toLowerCase();
-        const isScanInput = document.activeElement === scanRef.current;
-        if (isScanInput || (activeTag !== 'input' && activeTag !== 'textarea')) {
+        const isScanOrSearch =
+          document.activeElement === scanRef.current ||
+          (document.activeElement === searchInputRef.current && !searchQuery);
+        if (isScanOrSearch || (activeTag !== 'input' && activeTag !== 'textarea')) {
           if (undoStack.length > 0) {
             e.preventDefault();
             handleUndoLastScan();
@@ -1257,24 +1804,21 @@ export default function BillingPage({
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [cart.length, handleSaveAndPrint, handleUndoLastScan, saving, undoStack.length]);
-
-  const filteredSearchProducts = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
-    if (!q) return products.slice(0, 25);
-    return products
-      .filter(
-        (p) =>
-          String(p.name || '').toLowerCase().includes(q) ||
-          String(p.brand || '').toLowerCase().includes(q) ||
-          String(p.category || '').toLowerCase().includes(q) ||
-          String(p.barcode || '').toLowerCase().includes(q)
-      )
-      .slice(0, 30);
-  }, [products, searchTerm]);
+  }, [
+    anyModalOpen,
+    cart.length,
+    handleSaveAndPrint,
+    handleUndoLastScan,
+    inputMode,
+    saving,
+    searchQuery,
+    switchInputMode,
+    undoStack.length,
+  ]);
 
   return (
     <div className="billing-page-wrap">
+      <style>{BILLING_SEARCH_STYLES}</style>
       <div className="page-header billing-page-header">
         <div>
           <h1 className="page-title">Counter Billing</h1>
@@ -1282,12 +1826,13 @@ export default function BillingPage({
             Scan item barcodes
             <span className="hide-on-mobile">
               {' '}
-              • <strong>F2</strong> scan, <strong>F9</strong> save & print, <strong>Ctrl+Z</strong> undo
+              • <strong>F2</strong> scan, <strong>F3</strong> search, <strong>F9</strong> save & print,{' '}
+              <strong>Ctrl+Z</strong> undo
             </span>{' '}
             • {pricesIncludeGst ? 'MRP incl. GST' : 'Excl. GST'}
           </p>
         </div>
-        <div className="header-actions billing-actions-row cols-5">
+        <div className="header-actions billing-actions-row">
           <button
             type="button"
             className="btn btn-outline"
@@ -1331,18 +1876,6 @@ export default function BillingPage({
           >
             <VolumeIcon muted={!beepEnabled} size={18} />
             <span>Beep: {beepEnabled ? 'On' : 'Off'}</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-outline"
-            onClick={() => {
-              setSearchTerm('');
-              setSearchModalOpen(true);
-            }}
-          >
-            <SearchIcon size={18} />
-            <span className="hide-on-mobile">Search by name</span>
-            <span className="mobile-only-inline">Search</span>
           </button>
         </div>
       </div>
@@ -1393,108 +1926,359 @@ export default function BillingPage({
       )}
 
       <div className="billing-layout">
-        {/* Left side: Scan box + Mobile chips + Cart */}
+        {/* Left side: Scan / Type-ahead Search box + Mode switch + Mobile chips + Cart */}
         <div className="billing-cart-col">
-          <form
-            onSubmit={handleScanSubmit}
-            className={`scan-box ${
-              scanState === 'success'
-                ? 'scan-success'
-                : scanState === 'error'
-                ? 'scan-error'
-                : ''
-            }`}
-          >
-            {scanState === 'idle' && <div className="scan-laser" aria-hidden="true" />}
-            <div className="scan-row">
-              <span className="scan-icon-wrap" style={{ color: 'var(--color-primary)', display: 'flex' }}>
-                <BarcodeIcon size={28} />
-              </span>
-              <input
-                ref={scanRef}
-                type="text"
-                className="scan-input"
-                placeholder={
-                  pendingQty > 1
-                    ? `Scan barcode to add ×${pendingQty}`
-                    : 'Scan item barcode (or 3* then scan)'
-                }
-                aria-label="Scan item barcode"
-                value={scanInput}
-                onChange={(e) => setScanInput(e.target.value)}
-                onKeyDown={handleScanKeyDown}
-                onPaste={() => {
-                  pastedRef.current = true;
-                }}
-                autoFocus
-              />
-              <button
-                type="button"
-                className="btn btn-outline mobile-scan-cam-btn"
-                aria-label="Scan barcode with camera"
-                onClick={() => setCameraOpen(true)}
-              >
-                <CameraIcon size={20} />
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary btn-lg scan-add-btn"
-                onClick={() => processScanCode(scanInput, true, true)}
-              >
-                Add
-              </button>
-            </div>
-
-            {pendingQty > 1 && (
-              <div className="scan-feedback">
-                <span className="badge badge-info">
-                  Next scan multiplier: ×{pendingQty}
+          {inputMode === 'scan' ? (
+            <form
+              onSubmit={handleScanSubmit}
+              className={`scan-box ${
+                scanState === 'success'
+                  ? 'scan-success'
+                  : scanState === 'error'
+                  ? 'scan-error'
+                  : ''
+              }`}
+            >
+              {scanState === 'idle' && <div className="scan-laser" aria-hidden="true" />}
+              <div className="scan-row">
+                <span className="scan-icon-wrap" style={{ color: 'var(--color-primary)', display: 'flex' }}>
+                  <BarcodeIcon size={28} />
                 </span>
+                <input
+                  ref={scanRef}
+                  type="text"
+                  className="scan-input"
+                  placeholder={
+                    pendingQty > 1
+                      ? `Scan barcode to add ×${pendingQty}`
+                      : 'Scan item barcode (or 3* then scan)'
+                  }
+                  aria-label="Scan item barcode"
+                  value={scanInput}
+                  onChange={(e) => setScanInput(e.target.value)}
+                  onKeyDown={handleScanKeyDown}
+                  onPaste={() => {
+                    pastedRef.current = true;
+                  }}
+                  autoFocus
+                />
                 <button
                   type="button"
-                  className="btn btn-sm btn-outline"
-                  onClick={() => {
-                    setPendingQty(1);
-                    focusScanBox();
-                  }}
+                  className="btn btn-outline mobile-scan-cam-btn"
+                  aria-label="Scan barcode with camera"
+                  onClick={() => setCameraOpen(true)}
                 >
-                  Reset ×1
+                  <CameraIcon size={20} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-lg scan-add-btn"
+                  onClick={() => processScanCode(scanInput, true, true)}
+                >
+                  Add
                 </button>
               </div>
-            )}
 
-            {scanState !== 'idle' && scanMessage && (
-              <div className="scan-feedback">
-                <span
-                  className="scan-feedback-msg"
-                  style={{
-                    color:
-                      scanState === 'success' ? 'var(--color-success)' : 'var(--color-error)',
-                  }}
-                >
-                  {scanState === 'success' ? (
-                    <CheckCircleIcon size={20} />
-                  ) : (
-                    <AlertIcon size={20} />
-                  )}
-                  <span>{scanMessage}</span>
-                </span>
-                {scanState === 'error' && (
+              {pendingQty > 1 && (
+                <div className="scan-feedback">
+                  <span className="badge badge-info">
+                    Next scan multiplier: ×{pendingQty}
+                  </span>
                   <button
                     type="button"
                     className="btn btn-sm btn-outline"
                     onClick={() => {
-                      setSearchTerm('');
-                      setSearchModalOpen(true);
+                      setPendingQty(1);
+                      focusScanBox();
                     }}
                   >
-                    <SearchIcon size={16} />
-                    <span>Search by name</span>
+                    Reset ×1
                   </button>
+                </div>
+              )}
+
+              {scanState !== 'idle' && scanMessage && (
+                <div className="scan-feedback">
+                  <span
+                    className="scan-feedback-msg"
+                    style={{
+                      color:
+                        scanState === 'success' ? 'var(--color-success)' : 'var(--color-error)',
+                    }}
+                  >
+                    {scanState === 'success' ? (
+                      <CheckCircleIcon size={20} />
+                    ) : (
+                      <AlertIcon size={20} />
+                    )}
+                    <span>{scanMessage}</span>
+                  </span>
+                  {scanState === 'error' && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-outline"
+                      onClick={() => switchInputMode('search')}
+                    >
+                      <SearchIcon size={16} />
+                      <span>Search by name</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </form>
+          ) : (
+            <div
+              className={`scan-box bs-search-box ${
+                scanState === 'success'
+                  ? 'scan-success'
+                  : scanState === 'error'
+                  ? 'scan-error'
+                  : ''
+              }`}
+            >
+              <div className="scan-row">
+                <span className="scan-icon-wrap" style={{ color: 'var(--color-primary)', display: 'flex' }}>
+                  <SearchIcon size={24} />
+                </span>
+                <div className="bs-search-input-wrap">
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    role="combobox"
+                    aria-label="Search product by name, brand, size, color, or barcode"
+                    aria-autocomplete="list"
+                    aria-controls="billing-search-listbox"
+                    aria-expanded={filteredSearchProducts.length > 0 || debouncedQuery.trim().length > 0}
+                    aria-activedescendant={
+                      filteredSearchProducts[activeResultIdx]
+                        ? `bs-opt-${filteredSearchProducts[activeResultIdx].id}`
+                        : undefined
+                    }
+                    inputMode="search"
+                    enterKeyHint="done"
+                    autoComplete="off"
+                    className="scan-input bs-search-input"
+                    placeholder="Type name, brand, size, color or last 4 digits..."
+                    value={searchQuery}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                    }}
+                    onKeyDown={handleSearchKeyDown}
+                    onPaste={() => {
+                      searchPastedRef.current = true;
+                    }}
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      className="bs-search-clear"
+                      aria-label="Clear search"
+                      onClick={() => {
+                        setSearchQuery('');
+                        setDebouncedQuery('');
+                        setActiveResultIdx(0);
+                        searchInputRef.current?.focus({ preventScroll: true });
+                      }}
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="sr-only-live" aria-live="polite">
+                {debouncedQuery.trim()
+                  ? `${filteredSearchProducts.length} ${
+                      filteredSearchProducts.length === 1 ? 'result' : 'results'
+                    }`
+                  : recentSessionProducts.length > 0
+                  ? `${recentSessionProducts.length} recent items`
+                  : ''}
+              </div>
+
+              {scanState !== 'idle' && scanMessage && (
+                <div className="scan-feedback">
+                  <span
+                    className="scan-feedback-msg"
+                    style={{
+                      color:
+                        scanState === 'success' ? 'var(--color-success)' : 'var(--color-error)',
+                    }}
+                  >
+                    {scanState === 'success' ? (
+                      <CheckCircleIcon size={20} />
+                    ) : (
+                      <AlertIcon size={20} />
+                    )}
+                    <span>{scanMessage}</span>
+                  </span>
+                </div>
+              )}
+
+              <div
+                id="billing-search-listbox"
+                ref={resultsListRef}
+                role="listbox"
+                aria-label="Matching products"
+                className="bs-results-panel"
+              >
+                {debouncedQuery.trim() === '' && recentSessionProducts.length > 0 && (
+                  <div className="bs-results-header">Recent items this session</div>
+                )}
+
+                {debouncedQuery.trim() === '' && recentSessionProducts.length === 0 ? (
+                  <div className="bs-empty-box">
+                    <span>
+                      Type a product name, brand, size, color, or the last 4–6 digits of its barcode.
+                    </span>
+                  </div>
+                ) : filteredSearchProducts.length === 0 ? (
+                  <div className="bs-empty-box">
+                    <span>No product found</span>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => {
+                        setQuickCategory(categoryOptions[0] || 'Shoes');
+                        setQuickName(searchQuery.trim());
+                        setQuickPrice('');
+                        setQuickQty('1');
+                        setQuickAddOpen(true);
+                      }}
+                    >
+                      <PlusIcon size={16} />
+                      <span>Quick add as manual item</span>
+                    </button>
+                  </div>
+                ) : (
+                  filteredSearchProducts.map((p, idx) => {
+                    const stockNum = Number(p.stock || 0);
+                    const lowNum = Number(p.lowStockLevel ?? 5);
+                    const isOutOfStock = stockNum <= 0;
+                    const isLowStock = stockNum > 0 && stockNum <= lowNum;
+                    const inCartQty = cartQtyMap.get(p.id) || 0;
+                    const isHighlighted = idx === activeResultIdx;
+                    const variantMeta = [p.size ? `Size ${p.size}` : '', p.color, p.brand]
+                      .filter(Boolean)
+                      .join(' • ');
+
+                    return (
+                      <div
+                        key={p.id}
+                        id={`bs-opt-${p.id}`}
+                        data-result-idx={idx}
+                        role="option"
+                        aria-selected={isHighlighted}
+                        aria-disabled={isOutOfStock}
+                        className={`bs-result-row ${isHighlighted ? 'is-active' : ''} ${
+                          isOutOfStock ? 'is-disabled' : ''
+                        }`}
+                        onMouseEnter={() => setActiveResultIdx(idx)}
+                        onClick={() => {
+                          if (!isOutOfStock) {
+                            handleSelectSearchProduct(p);
+                          }
+                        }}
+                      >
+                        <div className="bs-result-main">
+                          <div className="bs-result-title">
+                            <span>
+                              <HighlightMatch text={p.name} queryText={debouncedQuery} />
+                            </span>
+                            {inCartQty > 0 && (
+                              <span className="bs-in-cart-pill">×{inCartQty}</span>
+                            )}
+                          </div>
+                          <div className="bs-result-meta">
+                            {variantMeta && (
+                              <span>
+                                <HighlightMatch text={variantMeta} queryText={debouncedQuery} />
+                              </span>
+                            )}
+                            {p.category && (
+                              <span className="bs-cat-chip">
+                                <HighlightMatch text={p.category} queryText={debouncedQuery} />
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="bs-result-right">
+                          <div className="bs-result-price-col">
+                            <strong style={{ fontSize: '0.94rem' }}>
+                              {formatINR(p.sellingPrice)}
+                            </strong>
+                            {isOutOfStock ? (
+                              <span className="badge badge-error" style={{ fontSize: '0.7rem', padding: '1px 6px' }}>
+                                Out of stock
+                              </span>
+                            ) : isLowStock ? (
+                              <span className="badge badge-warning" style={{ fontSize: '0.7rem', padding: '1px 6px' }}>
+                                {stockNum} left
+                              </span>
+                            ) : (
+                              <span className="badge badge-success" style={{ fontSize: '0.7rem', padding: '1px 6px' }}>
+                                {stockNum} in stock
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-primary bs-add-plus-btn"
+                            disabled={isOutOfStock}
+                            aria-label={`Add ${p.name} to bill`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (!isOutOfStock) {
+                                handleSelectSearchProduct(p);
+                              }
+                            }}
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
                 )}
               </div>
-            )}
-          </form>
+            </div>
+          )}
+
+          {/* Segmented Mode Switch under Scan / Search Box */}
+          <div className="bs-mode-row">
+            <div className="bs-segmented" role="tablist" aria-label="Billing entry mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={inputMode === 'scan'}
+                className={`bs-seg-btn ${inputMode === 'scan' ? 'is-active' : ''}`}
+                onClick={() => switchInputMode('scan')}
+              >
+                <BarcodeIcon size={16} />
+                <span>
+                  Scan <span className="hide-on-mobile">(F2)</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={inputMode === 'search'}
+                className={`bs-seg-btn ${inputMode === 'search' ? 'is-active' : ''}`}
+                onClick={() => switchInputMode('search')}
+              >
+                <SearchIcon size={16} />
+                <span>
+                  Search <span className="hide-on-mobile">(F3)</span>
+                </span>
+              </button>
+            </div>
+            <span className="hide-on-mobile" style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
+              {inputMode === 'search'
+                ? '↑↓ select • Enter add • Esc back to scan (USB scanner still works)'
+                : 'Ready for barcode scanner or switch to Search by name'}
+            </span>
+          </div>
 
           {/* Mobile Single-Row Scrollable Action Chips */}
           <div className="mobile-chips-row" aria-label="Quick billing actions">
@@ -1531,17 +2315,6 @@ export default function BillingPage({
             >
               <VolumeIcon muted={!beepEnabled} size={15} />
               <span>Beep {beepEnabled ? 'On' : 'Off'}</span>
-            </button>
-            <button
-              type="button"
-              className="mobile-chip-btn"
-              onClick={() => {
-                setSearchTerm('');
-                setSearchModalOpen(true);
-              }}
-            >
-              <SearchIcon size={15} />
-              <span>Search by name</span>
             </button>
           </div>
 
@@ -2022,7 +2795,6 @@ export default function BillingPage({
                 className="btn btn-sm btn-outline"
                 onClick={() => {
                   setQuickAddOpen(false);
-                  requestAnimationFrame(() => scanRef.current?.focus({ preventScroll: true }));
                 }}
               >
                 Close
@@ -2098,7 +2870,6 @@ export default function BillingPage({
                   className="btn btn-outline"
                   onClick={() => {
                     setQuickAddOpen(false);
-                    requestAnimationFrame(() => scanRef.current?.focus({ preventScroll: true }));
                   }}
                 >
                   Cancel
@@ -2122,89 +2893,6 @@ export default function BillingPage({
           requestAnimationFrame(() => scanRef.current?.focus({ preventScroll: true }));
         }}
       />
-
-      {/* Search by Name Modal */}
-      {searchModalOpen && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Search product by name">
-          <div className="modal-card" style={{ maxWidth: 660 }}>
-            <div className="modal-header">
-              <h2 className="modal-title">Search Product by Name</h2>
-              <button
-                type="button"
-                className="btn btn-sm btn-outline"
-                onClick={() => {
-                  setSearchModalOpen(false);
-                  requestAnimationFrame(() => scanRef.current?.focus({ preventScroll: true }));
-                }}
-              >
-                Close
-              </button>
-            </div>
-            <input
-              type="text"
-              className="input"
-              placeholder="Type shoe name, brand, category, or barcode..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              autoFocus
-            />
-            <div style={{ marginTop: 14, maxHeight: 360, overflowY: 'auto' }}>
-              {filteredSearchProducts.length === 0 ? (
-                <div className="empty-state" style={{ padding: 24 }}>
-                  No matching products found.
-                </div>
-              ) : (
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>Product</th>
-                      <th>Price</th>
-                      <th>Stock</th>
-                      <th />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredSearchProducts.map((p) => (
-                      <tr key={p.id}>
-                        <td>
-                          <div style={{ fontWeight: 600 }}>{p.name}</div>
-                          <div style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
-                            {p.category} • {p.barcode}
-                          </div>
-                        </td>
-                        <td style={{ fontWeight: 700 }}>{formatINR(p.sellingPrice)}</td>
-                        <td>
-                          {p.stock <= 0 ? (
-                            <span className="badge badge-error">Out of stock</span>
-                          ) : p.stock <= p.lowStockLevel ? (
-                            <span className="badge badge-warning">{p.stock} left</span>
-                          ) : (
-                            <span>{p.stock}</span>
-                          )}
-                        </td>
-                        <td>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-primary"
-                            disabled={p.stock <= 0}
-                            onClick={() => {
-                              addProductToCart(p, pendingQty, true);
-                              setPendingQty(1);
-                              setSearchModalOpen(false);
-                            }}
-                          >
-                            Add
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Held Bills Modal */}
       {heldModalOpen && (
