@@ -10,7 +10,7 @@ import {
   serverTimestamp,
   updateDoc,
 } from 'firebase/firestore';
-import { auth, db } from './firebase';
+import { auth, db, firebaseInitError, missingEnvKeys } from './firebase';
 import { BRAND } from './config/brand';
 import { formatINR } from './utils/format';
 import Sidebar from './components/Sidebar';
@@ -82,6 +82,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (firebaseInitError || !auth || !db) {
+      setAuthReady(true);
+      return undefined;
+    }
     let unsubProfile = null;
     const unsubAuth = onAuthStateChanged(auth, (user) => {
       if (unsubProfile) {
@@ -143,7 +147,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!userProfile) {
+    if (!userProfile || !db) {
       setProducts([]);
       setCategories([]);
       setBills([]);
@@ -276,6 +280,56 @@ export default function App() {
     setPreselectedStickerId(product.id);
     setActivePage('labels');
   }, []);
+
+  if (firebaseInitError || !auth || !db) {
+    return (
+      <div
+        style={{
+          minHeight: '100vh',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: 20,
+          background: 'var(--color-bg)',
+        }}
+      >
+        <div className="card" style={{ maxWidth: 540, width: '100%' }}>
+          <img
+            src={BRAND.logos.en}
+            alt={BRAND.name}
+            style={{ width: '100%', maxWidth: 220, height: 'auto', marginBottom: 16 }}
+          />
+          <h1 style={{ margin: '0 0 8px', fontSize: '1.25rem', color: 'var(--color-error)' }}>
+            Configuration Required
+          </h1>
+          <p style={{ margin: '0 0 12px', color: 'var(--color-text-secondary)', lineHeight: 1.55 }}>
+            {firebaseInitError || 'Firebase environment variables are not configured for this build.'}
+          </p>
+          {missingEnvKeys.length > 0 && (
+            <div
+              style={{
+                background: 'var(--color-surface-subtle)',
+                border: '1px solid var(--color-border)',
+                borderRadius: 10,
+                padding: 12,
+                fontSize: '0.86rem',
+                marginBottom: 12,
+              }}
+            >
+              <strong>Add these in Cloudflare Pages → Settings → Environment variables, then redeploy:</strong>
+              <ul style={{ margin: '8px 0 0', paddingLeft: 18 }}>
+                {missingEnvKeys.map((k) => (
+                  <li key={k}>
+                    <code>{k}</code>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   if (!authReady) {
     return (

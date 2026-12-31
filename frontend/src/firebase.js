@@ -26,21 +26,52 @@ const firebaseConfig = {
   appId: import.meta.env.VITE_FIREBASE_APP_ID,
 };
 
-const app = initializeApp(firebaseConfig);
-const auth = getAuth(app);
+const ENV_KEY_NAMES = {
+  apiKey: 'VITE_FIREBASE_API_KEY',
+  authDomain: 'VITE_FIREBASE_AUTH_DOMAIN',
+  projectId: 'VITE_FIREBASE_PROJECT_ID',
+  storageBucket: 'VITE_FIREBASE_STORAGE_BUCKET',
+  messagingSenderId: 'VITE_FIREBASE_MESSAGING_SENDER_ID',
+  appId: 'VITE_FIREBASE_APP_ID',
+};
 
-// Enable offline cache so products/settings stay available if Wi-Fi drops briefly
-const db = initializeFirestore(app, {
-  localCache: persistentLocalCache({
-    tabManager: persistentMultipleTabManager(),
-  }),
-});
+const missingEnvKeys = Object.entries(ENV_KEY_NAMES)
+  .filter(([field]) => !firebaseConfig[field] || String(firebaseConfig[field]).trim() === '')
+  .map(([, envName]) => envName);
+
+let app = null;
+let auth = null;
+let db = null;
+let firebaseInitError = '';
+
+if (missingEnvKeys.length > 0) {
+  firebaseInitError = `Missing environment variables: ${missingEnvKeys.join(', ')}`;
+} else {
+  try {
+    app = initializeApp(firebaseConfig);
+    auth = getAuth(app);
+    // Enable offline cache so products/settings stay available if Wi-Fi drops briefly
+    db = initializeFirestore(app, {
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
+    });
+  } catch (err) {
+    firebaseInitError = err?.message || 'Failed to initialize Firebase.';
+    app = null;
+    auth = null;
+    db = null;
+  }
+}
 
 /**
  * Verify an Admin's email/password on a secondary Firebase app instance
  * so the active Cashier session is never signed out.
  */
 export async function verifyAdminCredentials(email, password) {
+  if (firebaseInitError || !app) {
+    throw new Error(firebaseInitError || 'App configuration is incomplete.');
+  }
   const secondaryName = 'admin-override-verifier';
   const secondaryApp = getApps().some((a) => a.name === secondaryName)
     ? getApp(secondaryName)
@@ -69,6 +100,9 @@ export async function verifyAdminCredentials(email, password) {
  * so the active Owner/Admin stays signed in the entire time (Spark plan, no Cloud Functions).
  */
 export async function createStaffAccountClientSide(username, password) {
+  if (firebaseInitError || !app) {
+    throw new Error(firebaseInitError || 'App configuration is incomplete.');
+  }
   const cleanUsername = String(username || '').trim().toLowerCase();
   if (!/^[a-z0-9]{2,30}$/.test(cleanUsername)) {
     throw new Error('Username must be 2–30 lowercase letters or numbers only.');
@@ -112,6 +146,9 @@ export async function createStaffAccountClientSide(username, password) {
  * Update the currently logged-in user's own Firebase Auth password after verifying current password.
  */
 export async function changeMyPassword(currentPassword, newPassword) {
+  if (!auth) {
+    throw new Error(firebaseInitError || 'Authentication is unavailable.');
+  }
   const user = auth.currentUser;
   if (!user || !user.email) {
     throw new Error('You must be signed in to change your password.');
@@ -140,4 +177,4 @@ export async function changeMyPassword(currentPassword, newPassword) {
   }
 }
 
-export { app, auth, db };
+export { app, auth, db, firebaseInitError, missingEnvKeys };
