@@ -1,0 +1,9 @@
+{
+  "name": "kanaku-pos",
+  "private": true,
+  "scripts": {
+    "dev": "npm --prefix frontend run dev",
+    "build": "node -e \"const fs=require('fs'),cp=require('child_process');if(!fs.existsSync('frontend/node_modules/vite')){cp.execSync('npm --prefix frontend ci',{stdio:'inherit'});}cp.execSync('npm --prefix frontend run build',{stdio:'inherit'});\"",
+    "preview": "npm --prefix frontend run preview"
+  }
+}
