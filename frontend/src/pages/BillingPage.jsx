@@ -140,6 +140,144 @@ function HighlightMatch({ text, queryText }) {
   );
 }
 
+function ProductSearchResultsList({
+  listboxId,
+  listRef,
+  headerLabel = '',
+  results,
+  queryText,
+  activeIdx,
+  setActiveIdx,
+  cartQtyMap,
+  onSelect,
+  onQuickAdd,
+  showEmptyHint = false,
+}) {
+  return (
+    <div
+      id={listboxId}
+      ref={listRef}
+      role="listbox"
+      aria-label="Matching products"
+      className="bs-results-panel"
+    >
+      {headerLabel && results.length > 0 && (
+        <div className="bs-results-header">{headerLabel}</div>
+      )}
+
+      {showEmptyHint ? (
+        <div className="bs-empty-box">
+          <span>
+            Type a product name, brand, size, color, or the last 4–6 digits of its barcode.
+          </span>
+        </div>
+      ) : results.length === 0 ? (
+        <div className="bs-empty-box">
+          <span>No product found</span>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={onQuickAdd}
+          >
+            <PlusIcon size={16} />
+            <span>Quick add as manual item</span>
+          </button>
+        </div>
+      ) : (
+        results.map((p, idx) => {
+          const stockNum = Number(p.stock || 0);
+          const lowNum = Number(p.lowStockLevel ?? 5);
+          const isOutOfStock = stockNum <= 0;
+          const isLowStock = stockNum > 0 && stockNum <= lowNum;
+          const inCartQty = cartQtyMap.get(p.id) || 0;
+          const isHighlighted = idx === activeIdx;
+          const variantMeta = [p.size ? `Size ${p.size}` : '', p.color, p.brand]
+            .filter(Boolean)
+            .join(' • ');
+
+          return (
+            <div
+              key={p.id}
+              id={`${listboxId}-opt-${p.id}`}
+              data-result-idx={idx}
+              role="option"
+              aria-selected={isHighlighted}
+              aria-disabled={isOutOfStock}
+              className={`bs-result-row ${isHighlighted ? 'is-active' : ''} ${
+                isOutOfStock ? 'is-disabled' : ''
+              }`}
+              onMouseEnter={() => setActiveIdx(idx)}
+              onClick={() => {
+                if (!isOutOfStock) {
+                  onSelect(p);
+                }
+              }}
+            >
+              <div className="bs-result-main">
+                <div className="bs-result-title">
+                  <span>
+                    <HighlightMatch text={p.name} queryText={queryText} />
+                  </span>
+                  {inCartQty > 0 && (
+                    <span className="bs-in-cart-pill">×{inCartQty}</span>
+                  )}
+                </div>
+                <div className="bs-result-meta">
+                  {variantMeta && (
+                    <span>
+                      <HighlightMatch text={variantMeta} queryText={queryText} />
+                    </span>
+                  )}
+                  {p.category && (
+                    <span className="bs-cat-chip">
+                      <HighlightMatch text={p.category} queryText={queryText} />
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="bs-result-right">
+                <div className="bs-result-price-col">
+                  <strong style={{ fontSize: '0.94rem' }}>
+                    {formatINR(p.sellingPrice)}
+                  </strong>
+                  {isOutOfStock ? (
+                    <span className="badge badge-error" style={{ fontSize: '0.7rem', padding: '1px 6px' }}>
+                      Out of stock
+                    </span>
+                  ) : isLowStock ? (
+                    <span className="badge badge-warning" style={{ fontSize: '0.7rem', padding: '1px 6px' }}>
+                      {stockNum} left
+                    </span>
+                  ) : (
+                    <span className="badge badge-success" style={{ fontSize: '0.7rem', padding: '1px 6px' }}>
+                      {stockNum} in stock
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary bs-add-plus-btn"
+                  disabled={isOutOfStock}
+                  aria-label={`Add ${p.name} to bill`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!isOutOfStock) {
+                      onSelect(p);
+                    }
+                  }}
+                >
+                  +
+                </button>
+              </div>
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
+}
+
 const BILLING_SEARCH_STYLES = `
 .bs-mode-row {
   display: flex;
@@ -826,7 +964,9 @@ export default function BillingPage({
   });
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [debouncedScanQuery, setDebouncedScanQuery] = useState('');
   const [activeResultIdx, setActiveResultIdx] = useState(0);
+  const [scanActiveIdx, setScanActiveIdx] = useState(0);
   const [recentProductIds, setRecentProductIds] = useState([]);
 
   // Modals: Quick Add, Camera Scanner, Clear Cart, Admin Approval, View Saved Bill
@@ -853,6 +993,7 @@ export default function BillingPage({
   const scanRef = useRef(null);
   const searchInputRef = useRef(null);
   const resultsListRef = useRef(null);
+  const scanResultsListRef = useRef(null);
   const feedbackTimerRef = useRef(null);
   const highlightTimerRef = useRef(null);
   const toastTimerRef = useRef(null);
@@ -924,6 +1065,18 @@ export default function BillingPage({
     }, 150);
     return () => clearTimeout(timer);
   }, [searchQuery]);
+
+  useEffect(() => {
+    const trimmed = scanInput.trim();
+    if (!trimmed || /^\d+\*$/.test(trimmed)) {
+      setDebouncedScanQuery('');
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedScanQuery(scanInput);
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [scanInput]);
 
   useEffect(() => {
     try {
@@ -1058,6 +1211,8 @@ export default function BillingPage({
     focusScanBox();
   }, [focusScanBox, showScanFeedback, undoStack]);
 
+  const searchIndex = useMemo(() => buildProductSearchIndex(products), [products]);
+
   const processScanCode = useCallback(
     (rawCode, fromButtonClick = false, keepFocus = true) => {
       let cleanCode = String(rawCode || '').trim();
@@ -1066,12 +1221,13 @@ export default function BillingPage({
         return;
       }
 
-      // Check multiplier format: "3*" alone sets pendingQty; "3*BARCODE" applies immediately
+      // Check multiplier format: "3*" alone sets pendingQty; "3*BARCODE_OR_NAME" applies immediately
       const multOnlyMatch = cleanCode.match(/^(\d+)\*$/);
       if (multOnlyMatch) {
         const mult = Math.max(1, Math.min(999, parseInt(multOnlyMatch[1], 10)));
         setPendingQty(mult);
         setScanInput('');
+        setDebouncedScanQuery('');
         keyTimesRef.current = [];
         pastedRef.current = false;
         showScanFeedback('success', `Next scan will add ×${mult}`);
@@ -1093,51 +1249,155 @@ export default function BillingPage({
         now - lastScanRef.current.time < 300
       ) {
         setScanInput('');
+        setDebouncedScanQuery('');
         return;
       }
 
-      // Scanner velocity check when submitted via Enter (not button click / paste / camera)
+      // Detect whether entry looks like a fast USB scanner burst
       const times = keyTimesRef.current;
       const wasPasted = pastedRef.current;
       keyTimesRef.current = [];
       pastedRef.current = false;
 
-      if (!fromButtonClick && !wasPasted && times.length >= 4) {
+      let avgGap = 0;
+      if (times.length >= 2) {
         let totalGap = 0;
         for (let i = 1; i < times.length; i += 1) {
           totalGap += times[i] - times[i - 1];
         }
-        const avgGap = totalGap / (times.length - 1);
-        if (avgGap > 120) {
+        avgGap = totalGap / (times.length - 1);
+      }
+      const isScannerBurst = !fromButtonClick && !wasPasted && times.length >= 4 && avgGap <= 120;
+
+      // Exact barcode match always wins immediately
+      const exactMatched = products.find(
+        (p) => String(p.barcode || '').trim().toLowerCase() === cleanCode.toLowerCase()
+      );
+      if (exactMatched) {
+        lastScanRef.current = { code: cleanCode, time: now };
+        setScanInput('');
+        setDebouncedScanQuery('');
+        setPendingQty(1);
+        addProductToCart(exactMatched, qtyToAdd, keepFocus);
+        return;
+      }
+
+      // If not a fast barcode scanner burst, allow selecting highlighted typed search match
+      if (!isScannerBurst) {
+        const typedMatches = rankAndFilterProducts(searchIndex, cleanCode, MAX_SEARCH_RESULTS);
+        const chosen = typedMatches[scanActiveIdx] || typedMatches[0];
+        if (chosen) {
+          if (Number(chosen.stock || 0) <= 0) {
+            playErrorBeep(beepEnabled);
+            showScanFeedback('error', `${chosen.name} is out of stock.`);
+            if (keepFocus) focusScanBox();
+            return;
+          }
           setScanInput('');
-          showScanFeedback(
-            'error',
-            'Slow manual typing ignored. Use barcode scanner or click Add / Search by name.'
-          );
-          if (keepFocus) focusScanBox();
+          setDebouncedScanQuery('');
+          setScanActiveIdx(0);
+          setPendingQty(1);
+          addProductToCart(chosen, qtyToAdd, keepFocus);
           return;
         }
       }
 
       lastScanRef.current = { code: cleanCode, time: now };
       setScanInput('');
+      setDebouncedScanQuery('');
       setPendingQty(1);
-
-      const matched = products.find(
-        (p) => String(p.barcode || '').trim().toLowerCase() === cleanCode.toLowerCase()
+      playErrorBeep(beepEnabled);
+      showScanFeedback(
+        'error',
+        isScannerBurst
+          ? 'Barcode not found. Search by name instead.'
+          : `No product found matching "${cleanCode}".`
       );
-      if (!matched) {
+      if (keepFocus) focusScanBox();
+    },
+    [
+      addProductToCart,
+      beepEnabled,
+      focusScanBox,
+      pendingQty,
+      products,
+      scanActiveIdx,
+      searchIndex,
+      showScanFeedback,
+    ]
+  );
+
+  const parsedScanSearch = useMemo(() => {
+    const trimmed = debouncedScanQuery.trim();
+    if (!trimmed) return { mult: 1, text: '' };
+    const inlineMultMatch = trimmed.match(/^(\d+)\*(.+)$/);
+    if (inlineMultMatch) {
+      return {
+        mult: Math.max(1, Math.min(999, parseInt(inlineMultMatch[1], 10))),
+        text: inlineMultMatch[2].trim(),
+      };
+    }
+    return { mult: 1, text: trimmed };
+  }, [debouncedScanQuery]);
+
+  const scanTypeAheadResults = useMemo(() => {
+    if (!parsedScanSearch.text) return [];
+    return rankAndFilterProducts(searchIndex, parsedScanSearch.text, MAX_SEARCH_RESULTS);
+  }, [parsedScanSearch.text, searchIndex]);
+
+  useEffect(() => {
+    setScanActiveIdx(0);
+  }, [scanTypeAheadResults]);
+
+  useEffect(() => {
+    if (inputMode !== 'scan' || !scanResultsListRef.current) return;
+    const activeEl = scanResultsListRef.current.querySelector(`[data-result-idx="${scanActiveIdx}"]`);
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [inputMode, scanActiveIdx]);
+
+  const handleSelectScanSuggestion = useCallback(
+    (product) => {
+      if (!product) return;
+      if (Number(product.stock || 0) <= 0) {
         playErrorBeep(beepEnabled);
-        showScanFeedback('error', 'Barcode not found. Search by name instead.');
-        if (keepFocus) focusScanBox();
+        showScanFeedback('error', `${product.name} is out of stock.`);
+        focusScanBox();
         return;
       }
-      addProductToCart(matched, qtyToAdd, keepFocus);
+      const qtyToAdd = parsedScanSearch.mult > 1 ? parsedScanSearch.mult : pendingQty;
+      addProductToCart(product, qtyToAdd, true);
+      setPendingQty(1);
+      setScanInput('');
+      setDebouncedScanQuery('');
+      setScanActiveIdx(0);
+      keyTimesRef.current = [];
+      pastedRef.current = false;
     },
-    [addProductToCart, beepEnabled, focusScanBox, pendingQty, products, showScanFeedback]
+    [addProductToCart, beepEnabled, focusScanBox, parsedScanSearch.mult, pendingQty, showScanFeedback]
   );
 
   function handleScanKeyDown(e) {
+    if (e.key === 'ArrowDown' && scanTypeAheadResults.length > 0) {
+      e.preventDefault();
+      setScanActiveIdx((prev) => (prev + 1) % scanTypeAheadResults.length);
+      return;
+    }
+    if (e.key === 'ArrowUp' && scanTypeAheadResults.length > 0) {
+      e.preventDefault();
+      setScanActiveIdx(
+        (prev) => (prev - 1 + scanTypeAheadResults.length) % scanTypeAheadResults.length
+      );
+      return;
+    }
+    if (e.key === 'Escape' && scanInput.length > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      setScanInput('');
+      setDebouncedScanQuery('');
+      setScanActiveIdx(0);
+      keyTimesRef.current = [];
+      return;
+    }
     if (e.key === 'Enter') return;
     if (e.key.length === 1) {
       keyTimesRef.current.push(Date.now());
@@ -1615,8 +1875,6 @@ export default function BillingPage({
     setPaymentParts((prev) => prev.filter((_, i) => i !== idx));
   }, []);
 
-  const searchIndex = useMemo(() => buildProductSearchIndex(products), [products]);
-
   const cartQtyMap = useMemo(() => {
     const map = new Map();
     for (const item of cart) {
@@ -1947,13 +2205,22 @@ export default function BillingPage({
                 <input
                   ref={scanRef}
                   type="text"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-controls="scan-typeahead-listbox"
+                  aria-expanded={parsedScanSearch.text.length > 0}
+                  aria-activedescendant={
+                    scanTypeAheadResults[scanActiveIdx]
+                      ? `scan-typeahead-listbox-opt-${scanTypeAheadResults[scanActiveIdx].id}`
+                      : undefined
+                  }
                   className="scan-input"
                   placeholder={
                     pendingQty > 1
-                      ? `Scan barcode to add ×${pendingQty}`
-                      : 'Scan item barcode (or 3* then scan)'
+                      ? `Scan barcode or type name to add ×${pendingQty}`
+                      : 'Scan barcode or type product name...'
                   }
-                  aria-label="Scan item barcode"
+                  aria-label="Scan barcode or type product name"
                   value={scanInput}
                   onChange={(e) => setScanInput(e.target.value)}
                   onKeyDown={handleScanKeyDown}
@@ -1962,6 +2229,22 @@ export default function BillingPage({
                   }}
                   autoFocus
                 />
+                {scanInput && (
+                  <button
+                    type="button"
+                    className="bs-search-clear"
+                    style={{ position: 'static', marginRight: 2 }}
+                    aria-label="Clear input"
+                    onClick={() => {
+                      setScanInput('');
+                      setDebouncedScanQuery('');
+                      setScanActiveIdx(0);
+                      focusScanBox();
+                    }}
+                  >
+                    ×
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-outline mobile-scan-cam-btn"
@@ -1978,6 +2261,27 @@ export default function BillingPage({
                   Add
                 </button>
               </div>
+
+              {parsedScanSearch.text.length > 0 && (
+                <ProductSearchResultsList
+                  listboxId="scan-typeahead-listbox"
+                  listRef={scanResultsListRef}
+                  headerLabel={`Matching products (${scanTypeAheadResults.length})`}
+                  results={scanTypeAheadResults}
+                  queryText={parsedScanSearch.text}
+                  activeIdx={scanActiveIdx}
+                  setActiveIdx={setScanActiveIdx}
+                  cartQtyMap={cartQtyMap}
+                  onSelect={handleSelectScanSuggestion}
+                  onQuickAdd={() => {
+                    setQuickCategory(categoryOptions[0] || 'Shoes');
+                    setQuickName(parsedScanSearch.text);
+                    setQuickPrice('');
+                    setQuickQty('1');
+                    setQuickAddOpen(true);
+                  }}
+                />
+              )}
 
               {pendingQty > 1 && (
                 <div className="scan-feedback">
@@ -2051,7 +2355,7 @@ export default function BillingPage({
                     aria-expanded={filteredSearchProducts.length > 0 || debouncedQuery.trim().length > 0}
                     aria-activedescendant={
                       filteredSearchProducts[activeResultIdx]
-                        ? `bs-opt-${filteredSearchProducts[activeResultIdx].id}`
+                        ? `billing-search-listbox-opt-${filteredSearchProducts[activeResultIdx].id}`
                         : undefined
                     }
                     inputMode="search"
@@ -2115,133 +2419,29 @@ export default function BillingPage({
                 </div>
               )}
 
-              <div
-                id="billing-search-listbox"
-                ref={resultsListRef}
-                role="listbox"
-                aria-label="Matching products"
-                className="bs-results-panel"
-              >
-                {debouncedQuery.trim() === '' && recentSessionProducts.length > 0 && (
-                  <div className="bs-results-header">Recent items this session</div>
-                )}
-
-                {debouncedQuery.trim() === '' && recentSessionProducts.length === 0 ? (
-                  <div className="bs-empty-box">
-                    <span>
-                      Type a product name, brand, size, color, or the last 4–6 digits of its barcode.
-                    </span>
-                  </div>
-                ) : filteredSearchProducts.length === 0 ? (
-                  <div className="bs-empty-box">
-                    <span>No product found</span>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-primary"
-                      onClick={() => {
-                        setQuickCategory(categoryOptions[0] || 'Shoes');
-                        setQuickName(searchQuery.trim());
-                        setQuickPrice('');
-                        setQuickQty('1');
-                        setQuickAddOpen(true);
-                      }}
-                    >
-                      <PlusIcon size={16} />
-                      <span>Quick add as manual item</span>
-                    </button>
-                  </div>
-                ) : (
-                  filteredSearchProducts.map((p, idx) => {
-                    const stockNum = Number(p.stock || 0);
-                    const lowNum = Number(p.lowStockLevel ?? 5);
-                    const isOutOfStock = stockNum <= 0;
-                    const isLowStock = stockNum > 0 && stockNum <= lowNum;
-                    const inCartQty = cartQtyMap.get(p.id) || 0;
-                    const isHighlighted = idx === activeResultIdx;
-                    const variantMeta = [p.size ? `Size ${p.size}` : '', p.color, p.brand]
-                      .filter(Boolean)
-                      .join(' • ');
-
-                    return (
-                      <div
-                        key={p.id}
-                        id={`bs-opt-${p.id}`}
-                        data-result-idx={idx}
-                        role="option"
-                        aria-selected={isHighlighted}
-                        aria-disabled={isOutOfStock}
-                        className={`bs-result-row ${isHighlighted ? 'is-active' : ''} ${
-                          isOutOfStock ? 'is-disabled' : ''
-                        }`}
-                        onMouseEnter={() => setActiveResultIdx(idx)}
-                        onClick={() => {
-                          if (!isOutOfStock) {
-                            handleSelectSearchProduct(p);
-                          }
-                        }}
-                      >
-                        <div className="bs-result-main">
-                          <div className="bs-result-title">
-                            <span>
-                              <HighlightMatch text={p.name} queryText={debouncedQuery} />
-                            </span>
-                            {inCartQty > 0 && (
-                              <span className="bs-in-cart-pill">×{inCartQty}</span>
-                            )}
-                          </div>
-                          <div className="bs-result-meta">
-                            {variantMeta && (
-                              <span>
-                                <HighlightMatch text={variantMeta} queryText={debouncedQuery} />
-                              </span>
-                            )}
-                            {p.category && (
-                              <span className="bs-cat-chip">
-                                <HighlightMatch text={p.category} queryText={debouncedQuery} />
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="bs-result-right">
-                          <div className="bs-result-price-col">
-                            <strong style={{ fontSize: '0.94rem' }}>
-                              {formatINR(p.sellingPrice)}
-                            </strong>
-                            {isOutOfStock ? (
-                              <span className="badge badge-error" style={{ fontSize: '0.7rem', padding: '1px 6px' }}>
-                                Out of stock
-                              </span>
-                            ) : isLowStock ? (
-                              <span className="badge badge-warning" style={{ fontSize: '0.7rem', padding: '1px 6px' }}>
-                                {stockNum} left
-                              </span>
-                            ) : (
-                              <span className="badge badge-success" style={{ fontSize: '0.7rem', padding: '1px 6px' }}>
-                                {stockNum} in stock
-                              </span>
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            className="btn btn-primary bs-add-plus-btn"
-                            disabled={isOutOfStock}
-                            aria-label={`Add ${p.name} to bill`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (!isOutOfStock) {
-                                handleSelectSearchProduct(p);
-                              }
-                            }}
-                          >
-                            +
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
+              <ProductSearchResultsList
+                listboxId="billing-search-listbox"
+                listRef={resultsListRef}
+                headerLabel={
+                  debouncedQuery.trim() === '' && recentSessionProducts.length > 0
+                    ? 'Recent items this session'
+                    : ''
+                }
+                results={filteredSearchProducts}
+                queryText={debouncedQuery}
+                activeIdx={activeResultIdx}
+                setActiveIdx={setActiveResultIdx}
+                cartQtyMap={cartQtyMap}
+                onSelect={handleSelectSearchProduct}
+                showEmptyHint={debouncedQuery.trim() === '' && recentSessionProducts.length === 0}
+                onQuickAdd={() => {
+                  setQuickCategory(categoryOptions[0] || 'Shoes');
+                  setQuickName(searchQuery.trim());
+                  setQuickPrice('');
+                  setQuickQty('1');
+                  setQuickAddOpen(true);
+                }}
+              />
             </div>
           )}
 

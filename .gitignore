@@ -38,3 +38,4 @@ pubsub-debug.log
 Thumbs.db
 .vscode/
 .idea/
+backups/
